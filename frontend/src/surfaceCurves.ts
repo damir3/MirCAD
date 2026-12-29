@@ -1,6 +1,7 @@
+import type { SplineGeometry } from './construction';
 import { resolveSweepPath } from './modelInputs';
 import { sketchCurves, sketchPoint, type BendStep, type FaceProjection, type PatchCurveStep, type Point3, type CurveStep, type RevolveAxis, type SketchPlane, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
-import { originAxisLine, revolutionAngles, sketchAxis, type AxisRef, type BendFeature, type CurveFeature, type SurfaceFeature, type SweepPathRef } from './project';
+import { originAxisLine, pathSplines, revolutionAngles, sketchAxis, type AxisRef, type BendFeature, type CurveFeature, type CurveRef, type SurfaceFeature, type SweepPathRef } from './project';
 import type { Coordinates, NamedCurve, Segment, SketchState } from './sketchProtocol';
 
 /** A solved sketch and its place in the model. */
@@ -10,20 +11,23 @@ export interface PlacedSketch {
 	projection?: FaceProjection;
 }
 
+export const lostPathSpline = 'A spline of the path is unavailable. Check its points and tangents, or choose the path again.';
+
 /** The path of a surface Sweep: its curves, and those that run on smoothly from them in the same sketches. */
-export function surfaceSweepPath(path: readonly SweepPathRef[], chainSelection: boolean, sketch: (id: number) => PlacedSketch | undefined) {
+export function surfaceSweepPath(path: readonly SweepPathRef[], chainSelection: boolean, sketch: (id: number) => PlacedSketch | undefined,
+	spline: (id: number) => SplineGeometry | undefined) {
 	const ids = new Set(path.flatMap(item => item.kind === 'sketch' ? [item.sketch] : []));
 	return resolveSweepPath([...ids].map(id => ({ id })), path, chainSelection, () => true, ({ id }) => {
 		const placed = sketch(id);
 		return placed && { state: placed.state, plane: placed.frame, projection: placed.projection };
-	});
+	}, spline);
 }
 
-/** The kernel's step for a surface made from curves, or why there is none. */
-export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => PlacedSketch | undefined): SurfaceStep | string;
+/** The kernel's step for a surface made from curves, or why there is none. `spline` gives those of the construction, for a path. */
+export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => PlacedSketch | undefined, spline?: (id: number) => SplineGeometry | undefined): SurfaceStep | string;
 /** As for a surface. A sheet needs its thickness and radius: its own, or already those of the rule. */
-export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined): CurveStep | string;
-export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined): CurveStep | string {
+export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined, spline?: (id: number) => SplineGeometry | undefined): CurveStep | string;
+export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined, spline: (id: number) => SplineGeometry | undefined = () => undefined): CurveStep | string {
 	const segments = (id: number, curve: string): { placed: PlacedSketch; segments: Segment[] } | undefined => {
 		const placed = sketch(id);
 		const found = placed && sketchCurves(placed.state.drawing, placed.projection).get(curve);
@@ -40,12 +44,12 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 	if (feature.kind === 'patch' || feature.kind === 'ruled' || feature.kind === 'surface_loft') {
 		const what = feature.kind === 'patch' ? 'patch' : feature.kind === 'ruled' ? 'ruled surface' : 'loft';
 		const lost = `A curve of the ${what} is missing. Choose the curves again.`;
-		const curve = (item: SweepPathRef): SurfaceCurveStep | undefined => {
+		const curve = (item: CurveRef): SurfaceCurveStep | undefined => {
 			if (item.kind === 'edge') return { kind: 'edge', body: item.body, edge: item.edge };
 			const found = segments(item.sketch, item.curve);
 			return found && { kind: 'sketch', name: `${item.sketch}:${item.curve}`, support: null, plane: found.placed.frame, segments: found.segments };
 		};
-		const all = (items: readonly SweepPathRef[]) => {
+		const all = (items: readonly CurveRef[]) => {
 			const steps = items.flatMap(item => curve(item) ?? []);
 			return steps.length === items.length ? steps : undefined;
 		};
@@ -93,11 +97,12 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 	}
 	if (feature.kind === 'surface_sweep') {
 		const { kind, id, chainSelection, orientation, twist, endScale } = feature;
-		const { curves: found, edgePicks, pathSteps } = surfaceSweepPath(feature.path, chainSelection, sketch);
+		const { curves: found, splines, pathSteps } = surfaceSweepPath(feature.path, chainSelection, sketch, spline);
 		const lost = feature.path.some(item => item.kind === 'sketch'
 			&& !found.some(curve => curve.sketchId === item.sketch && curve.curveId === item.curve));
 		if (lost) return 'A curve of the path is missing. Choose the path again.';
-		if (!found.length && !edgePicks.length) return 'Choose a path to sweep along.';
+		if (pathSplines(feature.path).some(item => !splines.some(({ id }) => id === item.id))) return lostPathSpline;
+		if (!pathSteps.length) return 'Choose a path to sweep along.';
 		return { kind, id, support: null, plane, curves, path: pathSteps, chainSelection, orientation, twist, endScale };
 	}
 	const angles = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2);

@@ -1,5 +1,5 @@
 import { Box3, Vector3 } from 'three';
-import { constructionModes, type ConstructionInput, type ConstructionItem } from '../construction';
+import { constructionModes, type ConstructionItem } from '../construction';
 import type { Assembly } from '../assembly';
 import { renamedProject } from '../documentInsert';
 import { holeLocalPoint } from '../holeParameters';
@@ -22,11 +22,11 @@ import type { BuiltSketch } from '../sketchEditorClient';
 import type { ProjectedEdge, SketchBuildInput, SketchCommands } from '../sketchProtocol';
 import { projectionSupport, sectionedSketches, sketchReferences, type SketchReference } from '../sketchReferences';
 import { importIntoProject } from '../stepDocument';
-import { insertTimelineItem, resolveTimelineEntries, timelineSlot } from '../timelineModel';
-import { constructionResolver, geometryReport } from './constructionGeometry';
+import { deriveTimelineOrder, insertTimelineItem, isCircular, resolveTimelineEntries, timelineSlot } from '../timelineModel';
+import { constructionResolver, geometryReport, tangentReport } from './constructionGeometry';
 import { readConstructionInput } from './constructionInputs';
 import type { PartGeometry } from './documentReport';
-import { bodyBounds } from './geometryQuery';
+import { bodyBounds, triple } from './geometryQuery';
 import { meshPlaneForms, MeshPlaces } from './meshPlaces';
 import type { MeshReader } from './meshReader';
 import { editFeature, fieldNames, unknownFields } from './featureEdit';
@@ -360,10 +360,9 @@ export class PartDraft {
 	private async addConstruction({ op: _op, as, name, ...input }: Extract<PartOperation, { op: 'add_construction' }>): Promise<void> {
 		const before = this.before(this.marker);
 		const refs = new References(before);
-		const { mode, inputs, values } = await readConstructionInput(input, refs);
+		const definition = await readConstructionInput(input, refs);
 		const id = nextItemId(this.project);
-		const { label } = constructionModes[mode];
-		const item: ConstructionItem = { id, name: name?.trim().slice(0, nameLimit) || label, mode, inputs, values };
+		const item: ConstructionItem = { id, name: name?.trim().slice(0, nameLimit) || constructionModes[definition.mode].label, ...definition };
 		const geometry = await this.placed(item, before);
 		this.insert({ kind: 'construction', item });
 		this.giveName(as, id);
@@ -379,16 +378,31 @@ export class PartDraft {
 		const place = entries.findIndex(entry => entry.id === id);
 		const before = this.before(place > 0 ? entries[place - 1].id : null);
 		const refs = new References(before);
-		const item: ConstructionItem = { id, name, ...await readConstructionInput(input, refs) };
+		const item: ConstructionItem = { id, name, ...await readConstructionInput(input, refs, construction[index]) };
+		const changed = { ...this.project, construction: construction.map(entry => entry === construction[index] ? item : entry) };
+		if (isCircular(changed) && !isCircular(this.project)) throw new Error(`This would make “${name}” from something that is made from it.`);
 		const geometry = await this.placed(item, before);
 		construction[index] = item;
+		// A spline may now go through points that were made after it.
+		if (constructionModes[item.mode].kind === 'curve' && this.project.timelineOrder) this.project.timelineOrder = deriveTimelineOrder(this.project);
 		this.made.push({ id, edited: true, ...geometry, ...(Object.keys(refs.chosen).length ? { chosen: refs.chosen } : {}) });
 	}
 
 	/** Where an item lies on the model before it. One that lies nowhere is refused. */
 	private async placed(item: ConstructionItem, before: ModelBefore): Promise<Fields> {
 		const items = [...this.project.construction.filter(({ id }) => id !== item.id), item];
-		const geometry = (await constructionResolver(before, items, item.inputs as ConstructionInput[])).item(item.id)?.geometry;
+		const resolver = await constructionResolver(before, items, [{ kind: 'construction', id: item.id }]);
+		const { geometry, handles } = resolver.item(item.id) ?? {};
+		if (geometry?.kind === 'curve') {
+			const tangents = tangentReport(item, handles);
+			return { points: item.inputs.map(input => triple(resolver.resolvePoint(input)!.point)), ...geometryReport(geometry), ...(tangents.length ? { tangents } : {}) };
+		}
+		if (!geometry && constructionModes[item.mode].kind === 'curve') {
+			const problem = resolver.tangentProblem(item);
+			if (!problem) throw new Error('These do not give a spline: a point has no place here, or two that follow one another are in the same place.');
+			throw new Error(`The tangent of point ${problem.index + 1} gives no direction: ${problem.reason === 'square'
+				? 'the spline runs square to this face there, so it cannot lie in it. Use align "normal", or a direction.' : 'what it follows is not there now, or has no direction at this point.'}`);
+		}
 		if (!geometry) throw new Error(`These do not give ${constructionModes[item.mode].kind === 'axis' ? 'an axis' : `a ${constructionModes[item.mode].kind}`}: the planes or lines may be parallel, or the points one.`);
 		return geometryReport(geometry);
 	}

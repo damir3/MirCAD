@@ -214,7 +214,7 @@ export function referenceBounds(body: DisplayBody, ref: GeometryRef, matrix?: Ma
 	return bounds;
 }
 
-const round = (value: number) => Math.round(value * 1e4) / 1e4 || 0;
+export const round = (value: number) => Math.round(value * 1e4) / 1e4 || 0;
 export const triple = (value: Vector3): Triple => [round(value.x), round(value.y), round(value.z)];
 export const boundsReport = (bounds: Box3) => bounds.isEmpty() ? undefined
 	: { min: triple(bounds.min), max: triple(bounds.max), size: triple(bounds.getSize(new Vector3())) };

@@ -751,7 +751,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			await (initialization ??= loadKernel());
 			const needsPath = step.kind !== 'primitive'
-				&& step.path.some(item => item.kind === 'edge' || item.support !== null);
+				&& step.path.some(item => item.kind === 'edge' || (item.kind === 'sketch' && item.support !== null));
 			const needsBody = (step.kind !== 'pipe' && Boolean(step.support))
 				|| (step.kind === 'primitive' && step.shape.type === 'gear' && step.shape.mate !== undefined)
 				|| (step.kind === 'sweep' && step.faces.length > 0) || needsPath;

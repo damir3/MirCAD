@@ -1,6 +1,13 @@
 import { Matrix4, Vector3 } from 'three';
-import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
+import { planeNormal, type ConstructionGeometry, type ConstructionItem, type ConstructionPreview } from './construction';
 import type { Point3, SketchPlane } from './modelProtocol';
+
+/** What a pattern or a mirror copies: a spline follows its points, and has no copy without them. */
+export type CopiedGeometry = Exclude<ConstructionGeometry, { kind: 'curve' }>;
+
+export function copiedGeometry(preview: ConstructionPreview | undefined): CopiedGeometry | undefined {
+	return preview && preview.geometry.kind !== 'curve' ? preview.geometry : undefined;
+}
 
 export function reflectionMatrix(plane: SketchPlane): Matrix4 {
 	const normal = planeNormal(plane).normalize();
@@ -22,7 +29,7 @@ function applyDirectionMatrix(d: readonly [number, number, number], m: Matrix4):
 	return new Vector3(d[0], d[1], d[2]).transformDirection(m).toArray();
 }
 
-export function transformConstructionGeometry(geometry: ConstructionGeometry, m: Matrix4): ConstructionGeometry {
+export function transformConstructionGeometry(geometry: CopiedGeometry, m: Matrix4): CopiedGeometry {
 	if (geometry.kind === 'point') return { kind: 'point', point: applyPointMatrix(geometry.point, m) };
 	if (geometry.kind === 'axis') {
 		return {
@@ -40,7 +47,7 @@ export function transformConstructionGeometry(geometry: ConstructionGeometry, m:
 	};
 }
 
-export function constructionGeometryCenter(geometry: ConstructionGeometry): Point3 {
+export function constructionGeometryCenter(geometry: CopiedGeometry): Point3 {
 	if (geometry.kind === 'point') return geometry.point;
 	if (geometry.kind === 'axis') {
 		const [a, b] = geometry.points;
@@ -52,13 +59,13 @@ export function constructionGeometryCenter(geometry: ConstructionGeometry): Poin
 export function createTransformedConstructionItem(
 	id: number,
 	name: string,
-	geometry: ConstructionGeometry,
+	geometry: CopiedGeometry,
 	matrix: Matrix4,
 ): ConstructionItem {
 	return constructionItemFromGeometry(id, name, transformConstructionGeometry(geometry, matrix));
 }
 
-export function constructionItemFromGeometry(id: number, name: string, transformed: ConstructionGeometry): ConstructionItem {
+export function constructionItemFromGeometry(id: number, name: string, transformed: CopiedGeometry): ConstructionItem {
 	if (transformed.kind === 'point') {
 		return {
 			id,

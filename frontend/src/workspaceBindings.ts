@@ -54,7 +54,8 @@ import type { ModelTools } from './toolAvailability';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import type { DocumentController } from './documentController';
 import type { Toolset } from './mircadDocument';
-import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, FaceProjection, ModelStep, Point3, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, FaceProjection, ModelStep, Point3, SketchPlane } from './modelProtocol';
+import type { resolveSweepPath } from './modelInputs';
 import type { AxisRef, CellGridFeature, DeletionPlan, EmbossFeature, ExtrusionFeature, Feature, LoftFeature, ProfileSourceRef, ProjectItem, RevolutionFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import type { HistoryEntry, ProjectHistory } from './projectHistory';
 import type { ConfirmDialog } from './confirmDialog';
@@ -125,7 +126,7 @@ export interface WorkspaceBindings {
 	readonly isSurface: (body: number) => boolean;
 	readonly isFeatureRolledBackByMarker: (featureId: number) => boolean;
 	readonly isTimelineRolledBack: () => boolean;
-	readonly liveSweepPath: (path: readonly SweepPathRef[], chainSelection: boolean) => { curves: WorldCurveCandidate[]; edgePicks: EdgePick[]; pathSteps: SweepPathStep[]; };
+	readonly liveSweepPath: (path: readonly SweepPathRef[], chainSelection: boolean) => ReturnType<typeof resolveSweepPath>;
 	readonly loadProfileSelection: (feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature | CellGridFeature | EmbossFeature, seq: number) => Promise<void>;
 	readonly loftFeatureId: number | undefined;
 	readonly lofting: LoftController;

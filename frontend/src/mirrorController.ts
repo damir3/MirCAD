@@ -1,8 +1,8 @@
 import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
 import { planeFromNormal } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
-import { reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry } from './patternConstruction';
-import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { copiedGeometry, reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry, type CopiedGeometry } from './patternConstruction';
+import { copiesConstruction, initialPatternSelection, patternObjectControl, splineCopyRefusal, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import { datumFrame, faceIndices, mirrorStep } from './modelInputs';
 import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
@@ -25,7 +25,7 @@ export class MirrorController {
 	readonly mirrorSettings = element<HTMLFormElement>('mirror-settings');
 	private readonly mirrorObject = patternObjectControl('mirror-object');
 	private readonly operationRow = element('mirror-operation-row');
-	private constructionPreview: ConstructionDisplay[] = [];
+	private constructionPreview: (ConstructionDisplay & { geometry: CopiedGeometry })[] = [];
 	private readonly mirrorPickObjects = button('mirror-pick-objects');
 	private readonly mirrorClearObjects = button('mirror-clear-objects');
 	private readonly mirrorPickPlane = button('mirror-pick-plane');
@@ -188,11 +188,13 @@ export class MirrorController {
 
 	pickConstruction(id: number): void {
 		const edit = this.mirrorEdit;
-		if (!edit || !this.workspace.constructionEntry(id)) return;
+		const item = this.workspace.constructionEntry(id);
+		if (!edit || !item) return;
 		if (edit.pickingPlane || edit.object !== 'construction') {
 			this.pickMirrorPlane({ kind: 'construction', id });
 			return;
 		}
+		if (!copiesConstruction(item)) return this.workspace.show(splineCopyRefusal);
 		edit.constructionIds = toggleId(edit.constructionIds, id);
 		this.workspace.updateInspector(false);
 	}
@@ -314,7 +316,7 @@ export class MirrorController {
 			...(target !== null ? { target } : {}),
 		} : undefined);
 
-		const copies: ConstructionDisplay[] = [];
+		const copies: typeof this.constructionPreview = [];
 		if (canPreview && isConstruction) {
 			const body = plane.kind === 'face' ? this.workspace.modelBuild.bodies.find(entry => entry.id === plane.body) : undefined;
 			const [face] = body && plane.kind === 'face' ? faceIndices(body, plane.face) : [];
@@ -323,10 +325,10 @@ export class MirrorController {
 			if (frame) {
 				const matrix = reflectionMatrix(frame);
 				for (const id of edit.constructionIds) {
-					const source = resolver?.item(id);
+					const source = copiedGeometry(resolver?.item(id));
 					const item = this.workspace.constructionEntry(id);
 					if (source && item) copies.push({ id: -id, name: item.name,
-						geometry: transformConstructionGeometry(source.geometry, matrix), selected: false, reference: false });
+						geometry: transformConstructionGeometry(source, matrix), selected: false, reference: false });
 				}
 			}
 		}

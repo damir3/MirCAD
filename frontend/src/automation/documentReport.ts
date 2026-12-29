@@ -178,7 +178,9 @@ export function documentReport(source: DocumentSource, part: PartSource, geometr
 	/** Where the components stand, for the assembly. */
 	settled: SettledAssembly = { poses: new Map(), values: new Map() },
 	/** The meshes that the part is drawn after. */
-	references: readonly Record<string, unknown>[] = []): Record<string, unknown> {
+	references: readonly Record<string, unknown>[] = [],
+	/** The length and the bends of the splines, by id. */
+	splines: ReadonlyMap<number, Record<string, unknown>> = new Map()): Record<string, unknown> {
 	const { project } = part;
 	const { values, errors } = parameterGraph(project.parameters);
 	return {
@@ -198,7 +200,7 @@ export function documentReport(source: DocumentSource, part: PartSource, geometr
 			...(include.has('parameters') && project.sheetRule ? { sheetRule: sheetRuleReport(project.sheetRule, values, project.materials) } : {}),
 			...(include.has('timeline') ? { timeline: timeline(part, source.featureName, geometry) } : {}),
 			...(geometry ? bodies(part, geometry) : {}),
-			...(include.has('construction') && project.construction.length ? { construction: brief(project.construction) } : {}),
+			...(include.has('construction') && project.construction.length ? { construction: project.construction.map(item => ({ ...brief(item) as object, ...splines.get(item.id) })) } : {}),
 			...(include.has('sections') && project.sections?.length ? { sections: brief(project.sections) } : {}),
 			...(references.length ? { references } : {}),
 			...(items.length ? { items: details(part, items) } : {}),

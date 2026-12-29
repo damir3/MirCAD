@@ -136,6 +136,11 @@ impl Part {
                         list.push(edge.clone());
                     }
                 }
+                SweepPathItem::Space { segments } => {
+                    for segment in segments {
+                        raw_curves.push(space_curve(segment)?);
+                    }
+                }
             }
         }
         for (body_id, keys) in body_edges {
@@ -230,6 +235,21 @@ impl Part {
         }
         self.finish_feature(step.id, step.operation, step.target, tool, &faces)
     }
+}
+
+/// A cubic Bezier segment in space as a curve of a path.
+fn space_curve(segment: &[[f64; 3]; 4]) -> Result<SweepCurve, String> {
+    if !segment.iter().flatten().all(|value| value.is_finite()) {
+        return Err("The spline of the path has an invalid point.".into());
+    }
+    if segment[1..].iter().all(|point| *point == segment[0]) {
+        return Err("The spline of the path has a segment of no length.".into());
+    }
+    Ok(SweepCurve::Nurbs {
+        degree: 3,
+        points: segment.map(|[x, y, z]| [x, y, z, 1.0]).to_vec(),
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    })
 }
 
 pub(super) fn sweep_curve_ends(curve: &SweepCurve) -> Option<(Vec3, Vec3)> {

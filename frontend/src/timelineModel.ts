@@ -73,8 +73,19 @@ function isSavedOrderValid(
  * `project.features`.
  */
 export function deriveTimelineOrder(project: Pick<Project, 'sketches' | 'construction' | 'features' | 'timelineOrder'>): number[] {
+	const { ordered, circular } = sortTimeline(project);
+	return [...ordered, ...circular];
+}
+
+/** Whether something in the project is made from itself, so that no order of the timeline can build it. */
+export function isCircular(project: Pick<Project, 'sketches' | 'construction' | 'features' | 'timelineOrder'>): boolean {
+	return sortTimeline(project).circular.length > 0;
+}
+
+/** The items after what they are made from, and those that are made from each other. */
+function sortTimeline(project: Pick<Project, 'sketches' | 'construction' | 'features' | 'timelineOrder'>): { ordered: number[]; circular: number[] } {
 	const entryMap = collectTimelineEntryMap(project);
-	if (!entryMap.size) return [];
+	if (!entryMap.size) return { ordered: [], circular: [] };
 	const validIds = new Set(entryMap.keys());
 	const deps = new Map<number, Set<number>>();
 	const dependents = new Map<number, Set<number>>();
@@ -165,11 +176,7 @@ export function deriveTimelineOrder(project: Pick<Project, 'sketches' | 'constru
 		}
 	}
 
-	if (ordered.length < validIds.size) {
-		const leftovers = [...validIds].filter(id => !placed.has(id)).sort((a, b) => priority(a) - priority(b));
-		ordered.push(...leftovers);
-	}
-	return ordered;
+	return { ordered, circular: [...validIds].filter(id => !placed.has(id)).sort((a, b) => priority(a) - priority(b)) };
 }
 
 export type NewTimelineItem = { kind: 'feature'; item: Feature } | { kind: 'sketch'; item: SketchFeature } | { kind: 'construction'; item: ConstructionItem };

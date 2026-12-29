@@ -23,7 +23,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Need<Item extends string> = Partial<Record<Item, number>>;
 type Contents<Item extends string> = Readonly<Record<Item, number>>;
 
-type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints' | 'references' | 'unfolded' | 'flatPatterns';
+type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints' | 'splines' | 'references' | 'unfolded' | 'flatPatterns';
 type AssemblyItem = 'components' | 'solids' | 'motions' | 'selected';
 
 /** What the active part has before the timeline marker. */
@@ -49,7 +49,7 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	extrude: [{ sketches: 1, bodies: 1 }],
 	revolve: [{ sketches: 1, bodies: 1 }],
 	sweep: [{ sketches: 1, bodies: 1 }],
-	pipe: [{ sketches: 1, bodies: 1 }],
+	pipe: [{ sketches: 1, bodies: 1, splines: 1 }],
 	baseFlange: [{ sketches: 1, bodies: 1 }],
 	contourFlange: [{ sketches: 1 }],
 	flange: [{ solidBodies: 1 }],
@@ -86,7 +86,7 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	thread: [{ solidBodies: 1 }],
 	circularPattern: [{ bodies: 1, construction: 1 }],
 	pattern: [{ bodies: 1, construction: 1 }],
-	pathPattern: [{ bodies: 1, construction: 1 }, { sketches: 1, bodies: 1 }],
+	pathPattern: [{ bodies: 1, construction: 1 }, { sketches: 1, bodies: 1, splines: 1 }],
 	mirror: [{ bodies: 1, construction: 1 }],
 	fillet: [{ bodies: 1 }],
 	chamfer: [{ bodies: 1 }],
@@ -153,6 +153,7 @@ const itemNames: Record<ModelItem | AssemblyItem, readonly [string, string]> = {
 	sketches: ['a sketch', 'two sketches'],
 	construction: ['construction geometry', 'two construction items'],
 	constructionPoints: ['a construction point', 'two construction points'],
+	splines: ['a spline', 'two splines'],
 	unfolded: ['a sheet laid flat with Unfold', 'two sheets laid flat with Unfold'],
 	flatPatterns: ['a flat pattern', 'two flat patterns'],
 	references: ['a mesh from an STL or 3MF file', 'two meshes'],
@@ -169,7 +170,7 @@ function firstUnmet<Item extends string>(needs: readonly Need<Item>[], contents:
 function needReason(need: Need<ModelItem | AssemblyItem>): string {
 	const names = (Object.entries(need) as [ModelItem | AssemblyItem, number][]).map(([item, count]) => itemNames[item][count > 1 ? 1 : 0]);
 	// A flat pattern looks like an unfolded sheet, but there is nothing to bend back in it.
-	return `Needs ${names.join(' or ')}.${need.unfolded ? ' A flat pattern stays flat.' : ''}`;
+	return `Needs ${[names.slice(0, -1).join(', '), names[names.length - 1]].filter(Boolean).join(' or ')}.${need.unfolded ? ' A flat pattern stays flat.' : ''}`;
 }
 
 /** Whether a tool works on material, and so refuses surfaces. */
@@ -266,6 +267,7 @@ export class ModelTools {
 			failed, bodies, solidBodies, surfaces, flatPatterns, builtBodies: failed ? modelBuild.bodies.length : bodies,
 			sketches: count('sketch'), construction: count('construction'),
 			constructionPoints: documents.project.construction.filter(item => active.has(item.id) && constructionModes[item.mode].kind === 'point').length,
+			splines: documents.project.construction.filter(item => active.has(item.id) && constructionModes[item.mode].kind === 'curve').length,
 			unfolded: failed ? 0 : openUnfolds(documents.project, timeline.timelineActiveCount()).length,
 			references: documents.project.references?.length ?? 0,
 		};

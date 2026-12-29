@@ -1,3 +1,4 @@
+import { constructionModes, type ConstructionItem } from './construction';
 import { iconOptions } from './dom';
 import { patternObjectIcons } from './icons';
 import type { FacePick, PatternObjectType } from './modelProtocol';
@@ -21,12 +22,13 @@ export interface PatternSelection {
 	constructionIds: number[];
 }
 
-type SelectionWorkspace = Pick<WorkspaceBindings, 'tool' | 'selectedConstructionId' | 'selectedFeatureId'
+type SelectionWorkspace = Pick<WorkspaceBindings, 'tool' | 'constructionEntry' | 'selectedConstructionId' | 'selectedFeatureId'
 	| 'sceneSelection' | 'selectedFaceRefs' | 'selectedBodyIds'>;
 
 export function initialPatternSelection(workspace: SelectionWorkspace, hasBodies: boolean, saved?: Omit<PatternSelection, 'constructionIds'>) {
 	const useSelection = !saved && workspace.tool === 'select';
-	const constructionIds = useSelection && workspace.selectedConstructionId !== undefined ? [workspace.selectedConstructionId] : [];
+	const construction = useSelection ? workspace.constructionEntry(workspace.selectedConstructionId) : undefined;
+	const constructionIds = construction && copiesConstruction(construction) ? [construction.id] : [];
 	const features = useSelection && !constructionIds.length && !workspace.sceneSelection.length && workspace.selectedFeatureId !== undefined
 		? [workspace.selectedFeatureId] : [];
 	const fromScene = useSelection && !constructionIds.length && !features.length;
@@ -39,6 +41,13 @@ export function initialPatternSelection(workspace: SelectionWorkspace, hasBodies
 		: { object, bodies, faces, features, constructionIds };
 	return { selection, hasPreselected: Boolean(constructionIds.length || features.length || faces.length || bodies.length) };
 }
+
+/** Whether patterns and mirrors copy a construction item: a spline follows its points instead. */
+export function copiesConstruction(item: ConstructionItem): boolean {
+	return constructionModes[item.mode].kind !== 'curve';
+}
+
+export const splineCopyRefusal = 'A spline is not copied: it follows its points.';
 
 export function toggleId(ids: number[], id: number): number[] {
 	return ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id];

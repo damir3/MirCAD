@@ -282,8 +282,8 @@ export class ProfileSelectionController {
 		}
 		else if (this.workspace.tool === 'sweep') {
 			if (this.workspace.pickingSweepPath) this.workspace.show(this.workspace.sweepPath.length
-				? 'Click sketch curves or body edges to add/remove path segments, or apply Sweep.'
-				: 'Select a sketch curve or body edge for the sweep path. Alt-click to pick a body edge behind a sketch.');
+				? 'Click sketch curves, body edges or splines to add/remove path segments, or apply Sweep.'
+				: 'Select a sketch curve, body edge or spline for the sweep path. Alt-click to pick a body edge behind a sketch.');
 			else if (!this.profileSelection.length) this.workspace.show('Select one or more sketch profiles or planar faces, then click Path.');
 			else if (!this.workspace.sweepPath.length) this.workspace.show('Click Path to select the sweep trajectory.');
 			else this.workspace.show('Adjust Orientation, Twist or End Scale, then apply Sweep.');

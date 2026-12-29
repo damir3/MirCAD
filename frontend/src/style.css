@@ -2004,6 +2004,20 @@ dialog button:disabled {
   color: var(--text-primary);
 }
 
+button.mircad-ordered-label {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mircad-ordered-item.is-selected {
+  border-color: var(--cad-blue);
+  background: var(--cad-blue-soft);
+}
+
 .mircad-ordered-actions {
   display: inline-flex;
   flex: none;
@@ -2536,6 +2550,31 @@ dialog button:disabled {
   gap: 0;
 }
 
+#spline-points {
+  margin-top: 8px;
+}
+
+.mircad-shared-point {
+  opacity: 0.35;
+}
+
+.mircad-shared-point svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.mircad-shared-point:hover,
+.mircad-shared-point:focus-visible {
+  opacity: 0.8;
+}
+
+.mircad-shared-point[aria-pressed="true"] {
+  opacity: 1;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--cad-blue);
+}
+
 #construction-values:empty {
   display: none;
 }
@@ -2544,11 +2583,8 @@ dialog button:disabled {
   color: var(--status-error, #e67070);
 }
 
-#construction-actions {
-  flex-direction: row;
-}
-
-.mircad-construction-gizmo {
+.mircad-construction-gizmo,
+.mircad-spline-drawing {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2578,6 +2614,11 @@ dialog button:disabled {
 .construction-geometry polyline {
   fill: none;
   stroke-dasharray: 9 4 2 4;
+}
+
+.construction-curve polyline {
+  stroke-dasharray: none;
+  stroke-linejoin: round;
 }
 
 .construction-geometry.active polyline {

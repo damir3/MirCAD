@@ -242,7 +242,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
 		if (!documents.project.features.length) sceneVisibility.syncUsedItems([]);
-		modelBuild.clear();
+		modelBuild.clear(false, documents.project.features.length > 0);
 		const candidate = restore?.entry.sketch;
 		const restoredSketch = documents.project.sketches.some(sketch => sketch.id === candidate) ? candidate : documents.project.sketches.at(-1)?.id;
 		selection.chooseSketch(restoredSketch);
@@ -536,6 +536,16 @@ function restoreHistory(direction: HistoryDirection): void {
 	documents.restore(direction, selection.currentId);
 }
 
+/** Undo and Redo as the user asks for them: a spline that is drawn has steps of its own. */
+function restoreStep(direction: HistoryDirection): void {
+	if (!construction.restoreSpline(direction)) restoreHistory(direction);
+}
+
+function restoreStepBlocked(direction: HistoryDirection): string | undefined {
+	const canRestore = construction.canRestoreSpline(direction);
+	return canRestore === undefined ? restoreBlocked(direction) : canRestore ? undefined : `Nothing to ${direction}.`;
+}
+
 function show(message: string, error = false): void {
 	status.textContent = message;
 	status.toggleAttribute('data-error', error);
@@ -568,7 +578,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 		case 'extrude': extrusion.handleExtrudeDistance(1, translation[2]); break;
 		case 'surfaceExtrude':
 		case 'contourFlange': surfaceTools.dragDistance(1, translation[2]); break;
-		case 'construct': construction.dragPlacement(translation); break;
+		case 'construct': construction.dragPlacement(translation, commit); break;
 		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
 		case 'reference': references.dragGizmo(translation, rotation); break;
 		case 'move': moveToolController.dragTransform(translation, rotation, commit); break;
@@ -856,8 +866,9 @@ const bomDialog = new BomDialog();
 const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
+// Construction items have no expressions, and mesh simplification makes no feature.
 const featureValueControls = createFeatureValueControls(
-	Array.from(document.querySelectorAll<HTMLInputElement>('form:not(#mesh-simplify-panel) input[type="number"]')), () => documents.parameterValues,
+	Array.from(document.querySelectorAll<HTMLInputElement>('form:not(#mesh-simplify-panel, #construction-settings) input[type="number"]')), () => documents.parameterValues,
 );
 
 const edgeTools = new EdgeToolController(workspace);
@@ -891,7 +902,6 @@ const inspector = new InspectorView({
 	profileCount: extrusion.extrudeProfilesStatus,
 	clearProfiles: extrusion.extrudeClearProfiles,
 	unionPanel: featureEditingController.unionSettings,
-	constructionActions: element('construction-actions'),
 });
 
 try {
@@ -1441,7 +1451,7 @@ bindWorkspaceKeyboard({
 		},
 		primitive: index => primitives.selectCylinderMode(index),
 	},
-	restoreHistory,
+	restoreHistory: restoreStep,
 	rename: () => workspace.startInlineRename(),
 	treeKeydown: event => timelineBar.handleKeydown(event) || projectTree.handleTreeKeydown(event),
 	fit: () => workspaceViewport.fit(),
@@ -1592,8 +1602,8 @@ fileMenu.onclick = () => {
 };
 
 editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
-	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), blocked: restoreBlocked('undo'), onSelect: () => restoreHistory('undo') },
-	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), blocked: restoreBlocked('redo'), onSelect: () => restoreHistory('redo') },
+	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), blocked: restoreStepBlocked('undo'), onSelect: () => restoreStep('undo') },
+	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), blocked: restoreStepBlocked('redo'), onSelect: () => restoreStep('redo') },
 	{ kind: 'separator' },
 	hideSelectionItem(),
 	{ kind: 'separator' },

@@ -3,9 +3,10 @@ import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
 import { resolveSweepPath } from './modelInputs';
 import type { ModelMesh, ModelResult, ModelStep, Operation, SweepOrientation, SweepStep } from './modelProtocol';
-import { bodyOwner, sameEdgePick } from './modelProtocol';
+import { bodyOwner } from './modelProtocol';
 import { reprojectProfile } from './extrudeGizmo';
-import { solidIdsBefore } from './project';
+import { constructionModes, type SplineGeometry } from './construction';
+import { constructionSupports, samePathItem, solidIdsBefore } from './project';
 import type { SweepFeature, SweepPathRef } from './project';
 import { type SweepPathPick } from './viewport';
 import { countProfiles } from './profileSelection';
@@ -13,10 +14,10 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint'
-	| 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
+	| 'chooseSketch' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'findBodyPickForFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection'
 	| 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold' | 'primitiveDraft' | 'profileRequestSeq' | 'profileSelection'
-	| 'profileSteps' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges'
+	| 'profileSteps' | 'refreshConstruction' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedConstructionId' | 'selectedEdges'
 	| 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch'
 	| 'selectedSketchLine' | 'show' | 'showProfileHint' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession'
 	| 'syncPrimitive' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
@@ -95,9 +96,20 @@ export class SweepController {
 		};
 	}
 
-	private sameSweepPathItem(a: SweepPathRef, b: SweepPathRef): boolean {
-		if (a.kind === 'sketch') return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
-		return b.kind === 'edge' && sameEdgePick(a, b);
+	/** Whether a click picks a part of the path of Sweep or Pipe. */
+	get pickingPath(): boolean {
+		return this.workspace.tool === 'sweep' ? this.pickingSweepPath : this.workspace.tool === 'primitive' && this.workspace.primitiveDraft?.kind === 'pipe';
+	}
+
+	/** A spline of the construction as a part of a path. It must not stand on what later operations make. */
+	pathSpline(id: number | undefined): SweepPathRef | undefined {
+		const entry = this.workspace.constructionEntry(id);
+		if (!entry || constructionModes[entry.mode].kind !== 'curve') return;
+		if (constructionSupports(this.workspace.documents.project, entry.id).some(({ feature }) => !this.workspace.canReferenceProfileFeature(feature))) {
+			this.workspace.show('Choose a spline supported by earlier operations.', true);
+			return;
+		}
+		return { kind: 'construction', id: entry.id };
 	}
 
 	setSweepTargets(preferred?: number | null): void {
@@ -126,6 +138,9 @@ export class SweepController {
 			initialPath.push({ kind: 'sketch', sketch: sketchId, curve: this.workspace.selectedSketchLine });
 		} else if (useSelection && this.workspace.selectedEdges.length) {
 			for (const edge of this.workspace.selectedEdges) initialPath.push({ kind: 'edge', ...edge });
+		} else if (useSelection) {
+			const spline = this.pathSpline(this.workspace.selectedConstructionId);
+			if (spline) initialPath.push(spline);
 		}
 		const sequence = ++this.workspace.profileRequestSeq;
 		this.workspace.tool = 'sweep';
@@ -168,6 +183,10 @@ export class SweepController {
 				return;
 			}
 			item = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
+		} else if (target.kind === 'construction') {
+			const spline = this.pathSpline(target.id);
+			if (!spline) return;
+			item = spline;
 		} else {
 			if (!this.workspace.canReferenceProfileFeature(bodyOwner(target.body))) {
 				this.workspace.show('Choose an edge from an earlier body.', true);
@@ -176,17 +195,24 @@ export class SweepController {
 			item = target;
 		}
 		const path = pipe?.path ?? this.sweepPath;
-		const existing = path.findIndex(entry => this.sameSweepPathItem(entry, item));
+		const existing = path.findIndex(entry => samePathItem(entry, item));
 		if (existing >= 0) path.splice(existing, 1);
 		else path.push(item);
 		if (pipe) {
 			pipe.error = undefined;
 			this.workspace.syncPrimitive();
+			this.workspace.refreshConstruction();
 		} else {
 			this.workspace.updateInspector();
 			this.workspace.showProfileHint();
 		}
 	}
+
+	/** A spline of the construction as it is on the model shown. */
+	readonly liveSpline = (id: number): SplineGeometry | undefined => {
+		const geometry = this.workspace.constructionResolver().item(id)?.geometry;
+		return geometry?.kind === 'curve' ? geometry : undefined;
+	};
 
 	liveSweepPath(path: readonly SweepPathRef[], chainSelection: boolean) {
 		return resolveSweepPath(this.workspace.documents.project.sketches, path, chainSelection,
@@ -195,7 +221,7 @@ export class SweepController {
 				const state = this.workspace.sketchSession.states.get(sketch.id);
 				const plane = this.workspace.sketchPlaneFrame(sketch);
 				return state && plane ? { state, plane, projection: this.workspace.sketchProjection(sketch) } : undefined;
-			});
+			}, this.liveSpline);
 	}
 
 	private updateSweepButton(): void {
@@ -207,7 +233,7 @@ export class SweepController {
 		const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
 		setBlocked(this.sweepButton, this.workspace.documents.isOpening ? waitFor.document
 			: !this.workspace.profileSelection.length ? 'Select one or more sketch profiles or planar faces.'
-			: !this.sweepPath.length ? 'Select sketch curves or edges as the path.'
+			: !this.sweepPath.length ? 'Select sketch curves, edges or splines as the path.'
 			: !twistValid ? 'Twist must be between -1440° and +1440°.'
 			: !scaleValid ? 'End Scale must be between 0.01 and 100.'
 			: !this.sweepPreviewReady ? this.sweepPreviewFailure ?? waitFor.preview
@@ -252,9 +278,9 @@ export class SweepController {
 		const twistValid = Number.isFinite(twist) && Math.abs(twist) <= 1440;
 		const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
 
-		const { curves: resolvedSketchCurves, edgePicks, pathSteps } = this.liveSweepPath(this.sweepPath, chainEnabled);
+		const { polylines, edgePicks, pathSteps } = this.liveSweepPath(this.sweepPath, chainEnabled);
 
-		const pathCount = resolvedSketchCurves.length + edgePicks.length
+		const pathCount = polylines.length + edgePicks.length
 			+ (chainEnabled ? this.sweepEdgeChain.reduce((sum, entry) => sum + entry.indices.length, 0) : 0);
 		const counts = [countProfiles(this.workspace.profileSelection), pathCount];
 		for (const [index, control] of [this.sweepProfilesBtn, this.sweepPathBtn].entries()) {
@@ -283,14 +309,13 @@ export class SweepController {
 			const match = this.workspace.findBodyPickForFace(item.face);
 			return match ? [match] : [];
 		});
-		const sketchPolylines = resolvedSketchCurves.map(curve => curve.points3D);
 		const activeEdgeChain = chainEnabled ? this.sweepEdgeChain : [];
-		this.sweepSelectionActive = profiles.length > 0 || faces.length > 0 || sketchPolylines.length > 0 || edgePicks.length > 0;
-		this.workspace.view?.setSweepSelection(profiles, faces, sketchPolylines, edgePicks, activeEdgeChain);
+		this.sweepSelectionActive = profiles.length > 0 || faces.length > 0 || polylines.length > 0 || edgePicks.length > 0;
+		this.workspace.view?.setSweepSelection(profiles, faces, polylines, edgePicks, activeEdgeChain);
 
 		const first = this.workspace.profileSelection[0];
 		let step: SweepStep | undefined;
-		if (first && (resolvedSketchCurves.length || edgePicks.length) && twistValid && scaleValid) {
+		if (first && twistValid && scaleValid) {
 			if (pathSteps.length) {
 				step = {
 					kind: 'sweep',

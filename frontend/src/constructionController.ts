@@ -1,17 +1,22 @@
 import { setBlocked } from './blocked';
 import { roundCoord } from './modelInputs';
-import { button, input, element } from './dom';
+import { button, input, element, segmented } from './dom';
 import { datumFrame, faceIndices } from './modelInputs';
 import { constructionDependents, constructionDraftPick, constructionModes, isAxisPath, pathExtent, pathInputs, planeFromNormal, planeNormal, resolveConstruction, surfacePoint,
-	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode, type ModeField } from './construction';
+	type ConstructionDefinition, type ConstructionGeometry, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode, type ConstructionPreview, type ModeField, type OwnPoint, type SplineTangent } from './construction';
 import { constructionModeIcons, mircadIcons } from './icons';
 import type { FaceKey, Point3 } from './modelProtocol';
 import { sketchCurves, sketchPoint } from './modelProtocol';
 import { sketchPathCurve } from './pathCurve';
 import { Vector3 } from 'three';
 import { VIEWPORT_STYLES } from './styles';
-import { featurePointInputs, resolvedRegion, sketchAxis } from './project';
-import type { ConstructionDisplay } from './constructionGizmo';
+import { featurePointInputs, pathSplines, resolvedRegion, sketchAxis } from './project';
+import type { ConstructionDisplay, SplineDrawing } from './constructionGizmo';
+import { renderOrderedList } from './orderedList';
+import type { HistoryDirection } from './projectHistory';
+import { leastBendRadius } from './splineCurve';
+import { nextConstructionName, SplineEdit, type BoundTangent } from './splineDraft';
+import { deriveTimelineOrder, isCircular } from './timelineModel';
 import type { ConstructionSelection, ConstructionViewportInput, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -19,14 +24,19 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
 	| 'boundaryFill' | 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
-	| 'liveSweepPath' | 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
-	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
-	| 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
+	| 'liveSweepPath' | 'number' | 'profileSelection' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
+	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'straightBodyEdge'
+	| 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
+/** `spline` is there while the item is a spline: it holds the construction points that change with it. */
+type ConstructionDraft = ConstructionDefinition & { id?: number; spline?: SplineEdit };
+
+type FaceTangent = Extract<SplineTangent, { kind: 'face' }>;
+
 export class ConstructionController {
-	private readonly constructionKinds = { plane: 'Plane', axis: 'Axis', point: 'Point' } as const;
-	readonly constructionTools = Object.keys(this.constructionKinds) as ConstructionKind[];
+	private readonly constructionKinds: Record<ConstructionKind, string> = { plane: 'Plane', axis: 'Axis', point: 'Point', curve: 'Spline' };
+	readonly constructionTools: readonly ConstructionKind[] = ['plane', 'axis', 'point', 'curve'];
 	readonly constructionToolButtons = this.constructionTools.map(kind => button(`${kind}-tool`));
 	readonly constructionModeIds = Object.keys(constructionModes) as ConstructionMode[];
 	readonly constructionModeButtons = element('construction-modes');
@@ -38,7 +48,17 @@ export class ConstructionController {
 	private readonly constructionClear = button('construction-clear');
 	// With no explicit choice the picked reference determines the point mode.
 	private pointModeExplicit = false;
-	constructionDraft: (ConstructionDefinition & { id?: number }) | undefined;
+	private readonly splinePoints = element('spline-points');
+	private readonly splinePointList = element<HTMLOListElement>('spline-point-list');
+	private readonly splinePointMode = segmented<'edit' | 'add'>('spline-add-points');
+	private readonly tangentKind = segmented<'auto' | 'bound' | 'free'>('spline-tangent-kind');
+	private readonly tangentTarget = button('spline-tangent-target');
+	private readonly tangentAlign = segmented<FaceTangent['align']>('spline-tangent-align');
+	private readonly tangentLength = input('spline-tangent-length');
+	private readonly tangentOrientation = segmented<'forward' | 'reverse'>('spline-tangent-flip');
+	/** What the list of points shows, to leave it alone while a point is dragged. */
+	private splineRows = '';
+	constructionDraft: ConstructionDraft | undefined;
 	selectedConstructionId: number | undefined;
 
 	constructor(private readonly workspace: Workspace) {
@@ -51,14 +71,18 @@ export class ConstructionController {
 			const draft = this.constructionDraft;
 			if (!draft) return;
 			draft.inputs = [];
+			delete draft.tangents;
 			if (constructionModes[draft.mode].kind === 'point' && !this.pointModeExplicit) this.resetConstructionControls();
 			this.refreshConstruction();
 		};
-		button('construction-cancel').onclick = this.cancelConstruction.bind(this);
-		button('construction-rename').onclick = () => this.workspace.startInlineRename();
-		button('construction-delete').onclick = () => {
-			if (this.selectedConstructionId !== undefined) this.workspace.requestDeletion({ kind: 'construction', id: this.selectedConstructionId });
+		this.splinePointMode.onchange = () => {
+			const edit = this.constructionDraft?.spline;
+			if (!edit) return;
+			edit.adding = this.splinePointMode.value === 'add';
+			this.refreshConstruction();
 		};
+		this.bindTangentControls();
+		button('construction-cancel').onclick = this.cancelConstruction.bind(this);
 	}
 
 	constructionEntry(id: number | undefined): ConstructionItem | undefined {
@@ -76,7 +100,8 @@ export class ConstructionController {
 		const activeConstruction = this.workspace.documents.project.construction.filter(
 			item => !this.workspace.timeline.isItemRolledBackByMarker(item.id),
 		);
-		return resolveConstruction(activeConstruction, {
+		const edit = this.workspace.tool === 'construct' ? this.constructionDraft?.spline : undefined;
+		return resolveConstruction(edit?.applied(activeConstruction) ?? activeConstruction, {
 			point: ref => this.workspace.view?.resolveSnapPoint(ref),
 			mesh: id => this.workspace.documents.project.references?.find(entry => entry.id === id),
 			datum: axis => datumFrame({ axis, offset: 0 }),
@@ -148,7 +173,8 @@ export class ConstructionController {
 		return reference ? `${path} · ${this.constructionInputName(reference)}` : path;
 	}
 
-	private constructionHint(draft: ConstructionDefinition): string {
+	private constructionHint(draft: ConstructionDraft): string {
+		if (draft.spline) return this.splineHint(draft, draft.spline);
 		if (draft.mode === 'vertexPoint' && this.pointModeExplicit) return 'Select a vertex, edge midpoint, center, sketch point or construction point.';
 		if (draft.mode === 'spacePoint' && this.pointModeExplicit) return 'Pick a point, surface or sketch, or click empty space on XY. Adjust the X, Y and Z offsets.';
 		if (constructionDraftPick(draft) === 'scenePoint') switch (draft.mode) {
@@ -184,6 +210,251 @@ export class ConstructionController {
 		}
 	}
 
+	private splineHint({ inputs, values }: ConstructionDefinition, edit: SplineEdit): string {
+		if (edit.picking) return 'Select an edge, a sketch curve, or a flat, cylindrical, conical or toroidal face for the tangent.';
+		if (!edit.adding) {
+			if (edit.selected === undefined) return 'Click a point to move it or to set its tangent, or click the spline to insert a point.';
+			if (edit.pointValues(edit.selected, this.workspace.documents.project.construction)) return 'Drag the arrows to move the point, or the ends of its handle to set the tangent.';
+			return `“${this.splineNames(edit)[edit.selected]}” stands on other geometry: to move it, edit the point itself. Drag the ends of its handle to set the tangent.`;
+		}
+		switch (inputs.length) {
+			case 0: return 'Click to place the first point, or select a construction point, a vertex or another snap point.';
+			case 1: return 'Click to place the next point.';
+			default: return `Click to add points. ${inputs.length > 2 && !values[0] ? 'Click the first point to close the spline, or click' : 'Click'} ✓ or press Enter to finish.`;
+		}
+	}
+
+	/** What the points of the drawn spline are: the names of construction points, or what the others stand on. */
+	private splineNames(edit: SplineEdit): string[] {
+		const items = new Map(edit.applied(this.workspace.documents.project.construction).map(item => [item.id, item.name]));
+		return (this.constructionDraft?.inputs ?? []).map(input => input.kind !== 'construction' ? this.constructionInputName(input) : items.get(input.id) ?? 'Missing point');
+	}
+
+	/** Shows the points of the spline, its length and how tightly it bends. */
+	private syncSplinePanel(draft: ConstructionDraft, geometry: ConstructionGeometry | undefined, { resolvePoint }: ReturnType<typeof resolveConstruction>): void {
+		const edit = draft.spline;
+		element('construction-inputs-row').hidden = Boolean(edit);
+		this.splinePoints.hidden = !edit;
+		const curve = geometry?.kind === 'curve' ? geometry : undefined;
+		element('spline-size').hidden = !edit || !curve;
+		if (!edit) return;
+		this.splinePointMode.value = edit.adding ? 'add' : 'edit';
+		if (curve) {
+			const bend = leastBendRadius(curve.curve);
+			element('spline-length').textContent = `${this.workspace.number.format(curve.path.length)} mm`;
+			element('spline-bend').textContent = Number.isFinite(bend) ? `${this.workspace.number.format(bend)} mm` : 'Straight';
+		}
+		const names = this.splineNames(edit);
+		// What makes a point a construction point, or takes it back. One that is nowhere stays what it is.
+		const shared = draft.inputs.map(input => input.kind !== 'construction' ? 'no' : !resolvePoint(input) ? 'lost' : input.id < 0 ? 'new' : 'yes');
+		const rows = JSON.stringify([names, shared, edit.selected]);
+		if (rows === this.splineRows) return;
+		const grown = this.splinePointList.childElementCount < names.length;
+		this.splineRows = rows;
+		const change = (action: () => void) => () => { action(); this.refreshConstruction(); };
+		renderOrderedList(this.splinePointList, names.map((label, index) => ({
+			label, selected: index === edit.selected, controls: [this.sharedPointToggle(edit, index, label, shared[index])],
+			onHover: over => this.workspace.view?.markFitPoint(over ? index : undefined),
+			onSelect: change(() => edit.select(index)),
+		})), {
+			noun: 'point',
+			move: (from, to) => change(() => edit.reorderPoint(from, to))(),
+			remove: index => change(() => edit.removePoint(index))(),
+		});
+		if (grown && edit.selected === names.length - 1) this.splinePointList.scrollTop = this.splinePointList.scrollHeight;
+	}
+
+	/** The button that shows whether a point of the spline is a construction point, and changes that. */
+	private sharedPointToggle(edit: SplineEdit, index: number, name: string, shared: 'no' | 'new' | 'yes' | 'lost'): HTMLButtonElement {
+		const toggle = document.createElement('button');
+		toggle.type = 'button';
+		toggle.className = 'mircad-ordered-btn mircad-shared-point';
+		toggle.innerHTML = mircadIcons.point;
+		toggle.setAttribute('aria-label', `${name}: construction point`);
+		toggle.setAttribute('aria-pressed', String(shared !== 'no'));
+		setBlocked(toggle, shared === 'lost' ? 'The construction point is missing: remove it here, or restore it.' : undefined, {
+			no: 'Make it a construction point, which other operations can use',
+			new: 'A construction point that is made with the spline. Click to keep it inside the spline',
+			yes: 'A construction point: the spline follows it. Click to give the spline a point of its own here; the construction point stays',
+			lost: 'A construction point',
+		}[shared]);
+		toggle.onclick = () => {
+			const { construction } = this.workspace.documents.project;
+			if (shared === 'no') edit.extractPoint(index, construction);
+			else edit.embedPoint(index, construction, point => this.constructionResolver().resolvePoint(point)?.point.toArray());
+			this.refreshConstruction();
+		};
+		return toggle;
+	}
+
+	/** Changes the tangent of the selected point from the panel. */
+	private bindTangentControls(): void {
+		const open = () => {
+			const draft = this.constructionDraft, edit = draft?.spline;
+			return draft && edit?.selected !== undefined ? { draft, edit, index: edit.selected, tangent: edit.tangent(edit.selected) } : undefined;
+		};
+		this.tangentKind.onchange = () => {
+			const at = open();
+			if (!at) return;
+			at.edit.picking = this.tangentKind.value === 'bound';
+			if (this.tangentKind.value === 'auto') at.edit.setTangent(at.index, null);
+			else if (this.tangentKind.value === 'free') {
+				const vector = this.splineHandleAt(at.draft, at.index);
+				if (vector) at.edit.setTangent(at.index, { kind: 'free', vector });
+			}
+			this.refreshConstruction();
+		};
+		this.tangentTarget.onclick = () => {
+			const at = open();
+			if (!at) return;
+			at.edit.picking = !at.edit.picking;
+			this.refreshConstruction();
+		};
+		this.tangentAlign.onchange = () => {
+			const at = open();
+			if (at?.tangent?.kind !== 'face') return;
+			at.edit.bindTangent(at.index, { ...at.tangent, align: this.tangentAlign.value }, this.constructionResolver().evaluate);
+			this.refreshConstruction();
+		};
+		this.tangentOrientation.onchange = () => {
+			const at = open();
+			if (!at?.tangent || at.tangent.kind === 'free') return;
+			at.edit.setTangent(at.index, { ...at.tangent, flip: this.tangentOrientation.value === 'reverse' });
+			this.refreshConstruction();
+		};
+		const setLength = (done: boolean) => {
+			const at = open();
+			if (!at?.tangent) return;
+			const length = this.tangentLength.value === '' ? null : this.tangentLength.valueAsNumber;
+			if (at.tangent.kind !== 'free') {
+				if (length === null || length > 0) at.edit.setTangent(at.index, { ...at.tangent, length }, done);
+			} else if (length !== null && length > 0) {
+				at.edit.setTangent(at.index, { kind: 'free', vector: new Vector3(...at.tangent.vector).setLength(length).toArray() }, done);
+			}
+			this.refreshConstruction();
+		};
+		this.tangentLength.oninput = () => setLength(false);
+		this.tangentLength.onchange = () => {
+			setLength(true);
+			this.syncTangentLength(true);
+		};
+	}
+
+	/**
+	 * Half the handle that a point of the spline has now, or would have by itself while the spline cannot be drawn.
+	 * Where its halves differ it is the shorter one, which folds the spline on neither side.
+	 */
+	private splineHandleAt(draft: ConstructionDefinition, index: number): Point3 | undefined {
+		const resolver = this.constructionResolver();
+		const { handles, reaches } = resolver.evaluate(draft) ?? resolver.evaluate({ ...draft, tangents: undefined }) ?? {};
+		if (!handles || !reaches || Math.hypot(...handles[index]) <= 1e-6) return;
+		return new Vector3(...handles[index]).multiplyScalar(Math.min(...reaches[index])).toArray();
+	}
+
+	/** Binds the tangent of the selected point to what was picked for it. */
+	private pickTangent(draft: ConstructionDraft, edit: SplineEdit, picked: ConstructionViewportInput): void {
+		const index = edit.selected;
+		if (index === undefined) return;
+		const now = edit.tangent(index);
+		const length = now && now.kind !== 'free' ? now.length : null;
+		const { evaluate } = this.constructionResolver();
+		if (picked.kind === 'edge' || picked.kind === 'sketchLine') edit.bindTangent(index, { kind: 'edge', edge: picked, length }, evaluate);
+		else if (picked.kind === 'face' || picked.kind === 'faceAxis') {
+			edit.bindTangent(index, { kind: 'face', face: picked, align: now?.kind === 'face' ? now.align : 'normal', length }, evaluate);
+		} else return;
+		edit.picking = this.refuseOwnGeometry(draft, edit);
+		this.refreshConstruction();
+	}
+
+	/** Takes back the last step when it has the spline stand on what is made from it. Returns whether it did. */
+	private refuseOwnGeometry(draft: ConstructionDraft, edit: SplineEdit): boolean {
+		if (draft.id === undefined || !this.madeFromItself(draft, edit)) {
+			// Nor does the refusal of an earlier pick stay.
+			this.workspace.show(this.constructionHint(draft));
+			return false;
+		}
+		edit.discard();
+		this.workspace.show('This geometry depends on the spline. Select other geometry.', true);
+		return true;
+	}
+
+	/** Sets the tangent of the selected point from its handle in the view. */
+	private dragHandle(draft: ConstructionDraft, edit: SplineEdit, vector: Point3, done: boolean): void {
+		if (edit.selected === undefined) return;
+		const tangent = edit.tangent(edit.selected);
+		const [x, y, z] = vector.map(roundCoord);
+		edit.setTangent(edit.selected, tangent && tangent.kind !== 'free' ? { ...tangent, length: roundCoord(Math.hypot(...vector)) }
+			: { kind: 'free', vector: [x, y, z] }, done);
+		if (this.constructionDraft === draft) this.refreshConstruction();
+	}
+
+	/** Shows the tangent of the selected point. */
+	private syncTangentPanel(edit: SplineEdit | undefined, handles: ConstructionPreview['handles']): void {
+		const panel = element('spline-tangent');
+		panel.hidden = edit?.selected === undefined;
+		const tangent = edit?.tangent(edit.selected) ?? null;
+		const bound = tangent && tangent.kind !== 'free' ? tangent : undefined;
+		const picking = Boolean(edit?.picking);
+		// A hidden field that is out of range must not hold back the form.
+		this.tangentLength.disabled = panel.hidden || !tangent;
+		if (!edit || edit.selected === undefined) return;
+		this.tangentKind.value = picking || bound ? 'bound' : tangent ? 'free' : 'auto';
+		this.tangentKind.blockOptions(kind => kind === 'free' && !tangent && !handles?.[edit.selected!] ? 'Add another point first.' : undefined);
+		element('spline-tangent-target-row').hidden = !picking && !bound;
+		this.tangentTarget.textContent = bound ? this.tangentName(bound) : 'Select';
+		this.tangentTarget.classList.toggle('empty', !bound);
+		this.tangentTarget.ariaPressed = String(picking);
+		element('spline-tangent-align-row').hidden = bound?.kind !== 'face';
+		if (bound?.kind === 'face') this.tangentAlign.value = bound.align;
+		element('spline-tangent-flip-row').hidden = !bound;
+		this.tangentOrientation.value = bound?.flip ? 'reverse' : 'forward';
+		element('spline-tangent-length-row').hidden = !tangent;
+		const handle = handles?.[edit.selected];
+		this.tangentLength.placeholder = bound && handle ? String(roundCoord(Math.hypot(...handle))) : '';
+		this.syncTangentLength(false);
+	}
+
+	/** Shows the length of the handle, but leaves alone what is being typed. */
+	private syncTangentLength(typed: boolean): void {
+		const edit = this.constructionDraft?.spline;
+		const tangent = edit?.tangent(edit.selected);
+		if (!tangent) return;
+		const { tangentLength: field } = this;
+		const length = tangent.kind === 'free' ? Math.hypot(...tangent.vector) : tangent.length;
+		const shown = field.value === '' ? null : field.valueAsNumber;
+		if (!typed && field === document.activeElement && (shown === null ? tangent.kind === 'free' || field.validity.badInput : !(shown > 0))) return;
+		if (length === null ? shown !== null || field.validity.badInput : shown === null || !(Math.abs(shown - length) < 1e-3)) {
+			field.value = length === null ? '' : String(roundCoord(length));
+		}
+	}
+
+	private tangentName(tangent: BoundTangent): string {
+		if (tangent.kind === 'edge') return tangent.edge.kind === 'edge' ? 'Edge' : 'Sketch curve';
+		return tangent.face.kind === 'face' ? 'Planar face' : 'Round face';
+	}
+
+	/** Why the open spline is not drawn, though it has enough points. */
+	private splineProblem(draft: ConstructionDraft, resolver: ReturnType<typeof resolveConstruction>): string {
+		if (draft.values[0] && draft.inputs.length < 3) return 'A closed spline needs three points or more.';
+		const problem = resolver.tangentProblem(draft);
+		if (!problem) return 'Two points next to each other are in the same place, or a point is missing.';
+		const at = `At point ${problem.index + 1}`;
+		return problem.reason === 'square' ? `${at} the spline comes straight at the face and has no way along it. Select Normal.`
+			: `${at} the edge or face for the tangent is missing or gives no direction. Select another one, or Auto.`;
+	}
+
+	/** The splines in the path of the open tool. */
+	private pickedPath() {
+		const { workspace } = this;
+		switch (workspace.tool) {
+			case 'sweep': return pathSplines(workspace.sweeping.sweepPath);
+			case 'primitive': return pathSplines(workspace.primitiveDraft?.path ?? []);
+			case 'surfaceSweep': return pathSplines(workspace.surfaceTools.path);
+			case 'pathPattern': return pathSplines(workspace.pathPatternToolController.pathEdit?.path ?? []);
+			default: return [];
+		}
+	}
+
 	refreshConstruction(): void {
 		const draft = this.workspace.tool === 'construct' && !this.workspace.documents.isOpening ? this.constructionDraft : undefined;
 		const resolver = this.constructionResolver();
@@ -194,13 +465,15 @@ export class ConstructionController {
 		const placementPlane = primitive && this.workspace.primitiveProfileFrame(primitive);
 		const placementPoint = primitive && placementPlane && this.workspace.primitivePlacementPoint(primitive, placementPlane);
 		const primitivePickingPoint = Boolean(primitive && primitive.pickingPoint && !primitive.pickingProfile && placementPlane);
+		const tangent = draft?.spline?.tangent(draft.spline.selected);
+		const tangentGuide = tangent?.kind === 'edge' ? tangent.edge : tangent?.kind === 'face' ? tangent.face : undefined;
 		const selected: ConstructionInput[] = primitiveProfile ? [
 			...(primitiveProfile.support ? [{ kind: 'face' as const, face: primitiveProfile.support }]
 				: primitiveProfile.plane && 'axis' in primitiveProfile.plane ? [{ kind: 'datum' as const, axis: primitiveProfile.plane.axis }] : []),
 			...(placementPoint ? [{ kind: 'position' as const, point: placementPoint, normal: [0, 0, 1] as Point3 }] : []),
 		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints' || draft.mode === 'twoPoints' || draft.mode === 'perpendicularFace'
 			|| draft.mode === 'tangentPlane' || draft.mode === 'perpendicularPlane' || draft.mode === 'planeAlongPath')
-			? draft.inputs : [];
+			? draft.inputs : tangentGuide ? [tangentGuide] : [];
 		const references: ConstructionSelection | undefined = selected.length
 			? { datums: [], axes: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
 		if (references) for (const input of selected) {
@@ -253,12 +526,15 @@ export class ConstructionController {
 				: this.workspace.tool === 'pathPattern'
 					? new Set(this.workspace.pathPatternToolController.selectedConstructionIds())
 					: undefined;
-		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
+		const path = new Set(this.pickedPath().map(({ id }) => id));
+		const edit = draft?.spline;
+		const { construction } = this.workspace.documents.project;
+		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? (edit?.applied(construction) ?? construction).flatMap(item => {
 			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)
 				|| this.workspace.timeline.isItemRolledBackByMarker(item.id)) return [];
 			const result = resolver.item(item.id);
 			return result ? [{ id: item.id, name: item.name, geometry: result.geometry,
-				selected: item.id === this.selectedConstructionId || Boolean(patternSelected?.has(item.id)),
+				selected: item.id === this.selectedConstructionId || Boolean(patternSelected?.has(item.id)) || path.has(item.id),
 				reference: selected.some(input => input.kind === 'construction' && input.id === item.id) }] : [];
 		}) : [];
 		if (this.workspace.tool === 'mirror') {
@@ -278,6 +554,8 @@ export class ConstructionController {
 			element('construction-hint').textContent = hint;
 			const caption = this.constructionCaption(draft);
 			this.syncConstructionFields(draft);
+			this.syncSplinePanel(draft, result?.geometry, resolver);
+			this.syncTangentPanel(draft.spline, result?.handles);
 			const refs = element('construction-inputs');
 			refs.textContent = caption || 'Select';
 			refs.title = caption;
@@ -297,16 +575,16 @@ export class ConstructionController {
 				twoPlanes: 'Select intersecting planes.',
 				twoPoints: 'Select two distinct points.',
 			};
-			const problem = errors[draft.mode] ?? 'Check the reference and parameter values.';
+			const problem = draft.spline ? this.splineProblem(draft, resolver) : errors[draft.mode] ?? 'Check the reference and parameter values.';
 			error.textContent = problem;
 			setBlocked(this.constructionApply, result ? undefined : error.hidden ? hint : problem);
 		}
 		this.workspace.view?.setConstruction(items, result,
-			primitivePickingPoint ? 'primitivePoint' : draft?.mode === 'midplane' ? 'midplane' : pickMode,
+			primitivePickingPoint ? 'primitivePoint' : edit?.picking ? 'splineTangent' : draft?.mode === 'midplane' ? 'midplane' : pickMode,
 			references, excluded, reference => {
 				if (primitive) this.workspace.pickPrimitiveConstructionPoint(reference);
 				else this.acceptConstructionInput(reference);
-			}, this.turnConstruction.bind(this), primitivePickingPoint ? placementPlane : undefined);
+			}, this.turnConstruction.bind(this), primitivePickingPoint ? placementPlane : undefined, draft && edit && this.splineDrawing(draft, edit, resolver, result));
 		if (primitive?.point && placementPlane && placementPoint && !primitivePickingPoint
 			&& !primitive.pickingProfile && !primitive.pending) {
 			const reference = primitive.point.kind === 'reference';
@@ -323,14 +601,12 @@ export class ConstructionController {
 				arrowAnchor: reference ? 'tail' : undefined,
 			});
 		} else if (draft?.mode === 'spacePoint' && result?.geometry.kind === 'point') {
-			this.workspace.view?.setTransformGizmo({
-				origin: result.geometry.point,
-				translation: [draft.values[0] ?? 0, draft.values[1] ?? 0, draft.values[2] ?? 0],
-				rotation: [0, 0, 0],
-				translateAxes: ['x', 'y', 'z'],
-				translatePlanes: ['xy', 'yz', 'xz'],
-				rotateAxes: [],
-			});
+			this.showPointGizmo(result.geometry.point, draft.values);
+		} else if (draft && edit) {
+			const values = edit.picking ? undefined : edit.pointValues(edit.selected, construction);
+			const place = values && resolver.resolvePoint(draft.inputs[edit.selected!]);
+			if (place) this.showPointGizmo(place.point.toArray(), values);
+			else this.workspace.view?.setTransformGizmo(undefined);
 		} else if ((draft?.mode === 'offsetPlane' || draft?.mode === 'angledPlane' || draft?.mode === 'tangentPlane'
 			|| draft?.mode === 'perpendicularPlane' || draft?.mode === 'planeAlongPath') && result?.geometry.kind === 'plane') {
 			const { plane } = result.geometry;
@@ -376,9 +652,51 @@ export class ConstructionController {
 		}
 	}
 
-	dragPlacement(translation: Point3): void {
+	private showPointGizmo(origin: Point3, [x = 0, y = 0, z = 0]: readonly number[]): void {
+		this.workspace.view?.setTransformGizmo({
+			origin,
+			translation: [x, y, z],
+			rotation: [0, 0, 0],
+			translateAxes: ['x', 'y', 'z'],
+			translatePlanes: ['xy', 'yz', 'xz'],
+			rotateAxes: [],
+		});
+	}
+
+	/** What the viewport draws of the spline that is drawn or edited. */
+	private splineDrawing(draft: ConstructionDraft, edit: SplineEdit, resolver: ReturnType<typeof resolveConstruction>, { handles, reaches }: Pick<ConstructionPreview, 'handles' | 'reaches'> = {}): SplineDrawing {
+		const points = draft.inputs.flatMap((input): Point3[] => {
+			const place = resolver.resolvePoint(input);
+			return place ? [place.point.toArray()] : [];
+		});
+		// Without one of its points the spline has no shape, and the rest have other numbers.
+		const whole = points.length === draft.inputs.length;
+		const { selected } = edit;
+		const vector = selected === undefined ? undefined : handles?.[selected];
+		const tangent = edit.tangent(selected);
+		// The handle that the last point has by itself turns with the pointer while points are added.
+		const handled = selected !== undefined && vector && !edit.picking && (tangent || !edit.adding);
+		return {
+			handle: handled ? { point: points[selected], vector, reach: reaches![selected], bound: Boolean(tangent && tangent.kind !== 'free'), onDrag: (next, done) => this.dragHandle(draft, edit, next, done) } : undefined,
+			points: whole ? points : [], selected,
+			closable: draft.inputs.length > 2 && !draft.values[0],
+			extended: edit.adding && whole && !edit.picking ? point => resolver.evaluate({
+				mode: draft.mode, values: draft.values, inputs: [...draft.inputs, { kind: 'position', point, normal: [0, 0, 1] }], tangents: draft.tangents,
+			})?.geometry : undefined,
+		};
+	}
+
+	dragPlacement(translation: Point3, done: boolean): void {
 		const draft = this.constructionDraft;
 		if (!draft) return;
+		if (draft.spline) {
+			const { selected } = draft.spline;
+			if (selected === undefined) return;
+			const [x, y, z] = translation;
+			draft.spline.movePoint(selected, [roundCoord(x), roundCoord(y), roundCoord(z)], this.workspace.documents.project.construction, done);
+			this.refreshConstruction();
+			return;
+		}
 		const setValue = (index: number, amount: number) => this.setConstructionValue(draft, index, roundCoord(amount));
 		switch (draft.mode) {
 			case 'spacePoint':
@@ -450,12 +768,13 @@ export class ConstructionController {
 	private pickPathCurve(draft: ConstructionDefinition, picked: SweepPathPick): void {
 		const chain = this.tangentChain.checked;
 		const input: ConstructionInput = picked.kind === 'edge' ? { kind: 'edge', body: picked.body, edge: picked.edge }
+			: picked.kind === 'construction' ? { kind: 'construction', id: picked.id, curve: true }
 			: { kind: 'sketchLine', id: picked.sketchId, line: picked.curveId };
 		const key = JSON.stringify(input);
 		const curves = isAxisPath(draft.inputs[0]) ? [] : pathInputs(draft.inputs).curves;
 		let next = curves.filter(curve => JSON.stringify(curve) !== key);
 		if (next.length === curves.length) {
-			const smooth: ConstructionInput[] = !chain ? [input] : picked.kind === 'edge'
+			const smooth: ConstructionInput[] = !chain || picked.kind === 'construction' ? [input] : picked.kind === 'edge'
 				? (this.workspace.view?.edgeSmoothChain(picked) ?? [picked]).map(({ body, edge }) => ({ kind: 'edge', body, edge }))
 				: this.workspace.liveSweepPath([{ kind: 'sketch', sketch: picked.sketchId, curve: picked.curveId }], true).curves
 					.map(curve => ({ kind: 'sketchLine', id: curve.sketchId, line: curve.curveId }));
@@ -468,7 +787,7 @@ export class ConstructionController {
 		}
 		if (next.length && !this.constructionResolver().evaluate({ mode: draft.mode, inputs: next, values: [pathExtent.absolute, 0, 0, 0] })) {
 			this.workspace.show(next.length < curves.length ? 'Remove path curves from the ends, or clear the path.'
-				: 'Select a curve or edge connected to an end of the path.', true);
+				: 'Select a curve, edge or spline connected to an end of the path.', true);
 			return;
 		}
 		draft.inputs = next;
@@ -481,9 +800,90 @@ export class ConstructionController {
 		this.refreshConstruction();
 	}
 
+	private pickForSpline(draft: ConstructionDraft, edit: SplineEdit, picked: ConstructionViewportInput): void {
+		if (edit.picking) {
+			this.pickTangent(draft, edit, picked);
+			return;
+		}
+		const own = picked.kind === 'fitPoint' ? picked.index : picked.kind === 'construction' ? edit.indexOf(picked.id) : -1;
+		if (own >= 0) {
+			if (own === 0 && edit.adding && draft.inputs.length > 2 && !draft.values[0]) {
+				edit.setClosed(true);
+				this.resetConstructionControls();
+				this.refreshConstruction();
+				this.applyConstruction();
+				return;
+			}
+			edit.select(own);
+			this.refreshConstruction();
+			return;
+		}
+		if (picked.kind === 'splineFinish') {
+			this.applyConstruction();
+			return;
+		}
+		const free = (point: Point3): OwnPoint => ({ kind: 'position', point: [roundCoord(point[0]), roundCoord(point[1]), roundCoord(point[2])], normal: [0, 0, 1] });
+		if (picked.kind === 'splineCurve') {
+			edit.addPoint(free(picked.point), picked.segment + 1);
+			this.refreshConstruction();
+			return;
+		}
+		if (!edit.adding) {
+			this.workspace.show('Choose Add Points to add a point to the end of the spline.');
+			return;
+		}
+		if (draft.inputs.length >= constructionModes.fitSpline.count) {
+			this.workspace.show(`A spline runs through ${constructionModes.fitSpline.count} points at most.`, true);
+			return;
+		}
+		switch (picked.kind) {
+			case 'planePoint': edit.addPoint(free(picked.point)); break;
+			case 'surfacePoint': edit.addPoint(picked.reference); break;
+			case 'construction': edit.addPoint({ kind: 'construction', id: picked.id }); break;
+			case 'position':
+			case 'edgePoint':
+			case 'faceCenter':
+			case 'faceAxisCenter':
+			case 'facePoint':
+			case 'sketchPoint':
+			case 'meshPoint': edit.addPoint(picked); break;
+			default: return;
+		}
+		this.refuseOwnGeometry(draft, edit);
+		this.refreshConstruction();
+	}
+
+	/** Whether a point or a tangent of an existing spline stands on something that the spline itself is needed for. */
+	private madeFromItself(draft: ConstructionDraft, edit: SplineEdit): boolean {
+		const { project } = this.workspace.documents;
+		const construction = edit.applied(project.construction).map(item => item.id === draft.id ? { ...item, inputs: draft.inputs, tangents: draft.tangents } : item);
+		return isCircular({ ...project, construction }) && !isCircular(project);
+	}
+
+	/** Takes back or does again a step of the spline that is open. Returns whether one is, with steps of its own. */
+	restoreSpline(direction: HistoryDirection): boolean {
+		const edit = this.workspace.tool === 'construct' ? this.constructionDraft?.spline : undefined;
+		if (!edit?.changed) return false;
+		edit.restore(direction);
+		this.resetConstructionControls();
+		this.refreshConstruction();
+		return true;
+	}
+
+	/** Whether the open spline has such a step, or undefined when Undo and Redo are the document's. */
+	canRestoreSpline(direction: HistoryDirection): boolean | undefined {
+		const edit = this.workspace.tool === 'construct' ? this.constructionDraft?.spline : undefined;
+		return edit?.changed ? edit.canRestore(direction) : undefined;
+	}
+
 	acceptConstructionInput(picked: ConstructionViewportInput): void {
 		const draft = this.constructionDraft;
 		if (this.workspace.tool !== 'construct' || !draft || this.workspace.documents.isOpening) return;
+		if (draft.spline) {
+			this.pickForSpline(draft, draft.spline, picked);
+			return;
+		}
+		if (picked.kind === 'fitPoint' || picked.kind === 'splineCurve' || picked.kind === 'splineFinish') return;
 		if (draft.mode === 'spacePoint' || draft.mode === 'vertexPoint') {
 			const free = picked.kind === 'planePoint' || picked.kind === 'surfacePoint';
 			if (this.pointModeExplicit && draft.mode === 'vertexPoint' && free) return;
@@ -578,6 +978,7 @@ export class ConstructionController {
 		element('construction-icon').innerHTML = mircadIcons[spec.kind];
 		element('construction-hint').textContent = spec.hint;
 		const modes = this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind);
+		this.constructionModeButtons.hidden = modes.length < 2;
 		this.constructionModeButtons.replaceChildren(...modes.map((mode, index) => {
 			const control = document.createElement('button');
 			control.type = 'button';
@@ -612,16 +1013,21 @@ export class ConstructionController {
 				group.className = 'inspector-param-row';
 				const choice = document.createElement('div');
 				choice.id = `construction-value-${index}`;
-				choice.className = 'mircad-segmented';
+				choice.className = draft.spline ? 'mircad-segmented mircad-segmented-icons' : 'mircad-segmented';
 				choice.role = 'group';
 				choice.ariaLabel = parameter.label;
 				choice.append(...parameter.options.map((option, value) => {
 					const control = document.createElement('button');
 					control.type = 'button';
 					control.className = 'mircad-seg-btn';
-					control.textContent = option;
+					if (draft.spline) {
+						control.title = option;
+						control.setAttribute('aria-label', option);
+						control.innerHTML = `<span class="mircad-icon">${value === 1 ? mircadIcons.splineClosed : mircadIcons.splineOpen}</span>`;
+					} else control.textContent = option;
 					control.onclick = () => {
-						draft.values[index] = value;
+						if (draft.spline) draft.spline.setClosed(value === 1);
+						else draft.values[index] = value;
 						syncChoice();
 						this.refreshConstruction();
 					};
@@ -709,11 +1115,13 @@ export class ConstructionController {
 		this.pointModeExplicit = false;
 		this.constructionDraft = entry ? structuredClone(entry)
 			: { mode, inputs: [], values: constructionModes[mode].fields.map(field => field.value) };
+		if (kind === 'curve') this.constructionDraft.spline = new SplineEdit(this.constructionDraft, !entry);
+		this.splineRows = '';
 		this.selectConstruction(entry?.id);
 		this.workspace.tool = 'construct';
 		this.resetConstructionControls();
 		this.workspace.updateInspector();
-		this.workspace.show(constructionModes[mode].hint);
+		this.workspace.show(entry && this.constructionDraft.spline ? this.constructionHint(this.constructionDraft) : constructionModes[mode].hint);
 	}
 
 	selectConstruction(id: number | undefined): void {
@@ -730,27 +1138,49 @@ export class ConstructionController {
 		if (this.workspace.tool !== 'construct' || !draft || this.workspace.documents.isOpening || !this.constructionResolver().evaluate(draft)) return;
 		const before = this.workspace.checkpoint();
 		const previous = this.constructionEntry(draft.id);
+		const { project } = this.workspace.documents;
 		const kind = constructionModes[draft.mode].kind;
-		let suffix = 1;
-		while (this.workspace.documents.project.construction.some(item => item.name === `${this.constructionKinds[kind]} ${suffix}`)) suffix++;
+		const moved = draft.spline ? this.placeSplinePoints(draft, draft.spline, previous?.id) : [];
 		const id = previous?.id ?? this.workspace.newId();
-		const entry = { mode: draft.mode, inputs: draft.inputs, values: draft.values,
-			id, name: previous?.name ?? `${this.constructionKinds[kind]} ${suffix}` };
-		if (previous) this.workspace.documents.project.construction[this.workspace.documents.project.construction.indexOf(previous)] = entry;
+		const { inputs, tangents } = draft;
+		const entry: ConstructionItem = { mode: draft.mode, inputs, values: draft.values, ...tangents && { tangents: inputs.map((_, i) => tangents[i] ?? null) },
+			id, name: previous?.name ?? nextConstructionName(this.constructionKinds[kind], project.construction) };
+		if (previous) project.construction[project.construction.indexOf(previous)] = entry;
 		else {
 			this.workspace.visibility.construction.hidden.delete(id);
 			this.workspace.timeline.insertConstruction(entry);
 		}
+		if (previous && draft.spline && project.timelineOrder) project.timelineOrder = deriveTimelineOrder(project);
 		this.workspace.history.record(before);
 		this.workspace.tool = 'select';
 		this.selectConstruction(entry.id);
 		this.workspace.updateInspector();
 		this.workspace.show(`${previous ? 'Updated' : 'Created'} “${entry.name}”.`);
-		const project = this.workspace.documents.project;
-		if (previous && project.features.some(feature =>
-			featurePointInputs(project, feature).some(input => input.kind === 'construction' && input.id === id))) {
+		const changed = new Set(previous ? [...moved, id] : moved);
+		if (changed.size && project.features.some(feature =>
+			featurePointInputs(project, feature).some(input => input.kind === 'construction' && changed.has(input.id)))) {
 			this.workspace.modelBuild.track();
 		}
+	}
+
+	/** Puts the construction points that were made or moved with a spline into the project, and has the spline refer to them. Returns those that were there. */
+	private placeSplinePoints(draft: ConstructionDraft, edit: SplineEdit, spline: number | undefined): number[] {
+		const { timeline, documents: { project } } = this.workspace;
+		const moved: number[] = [];
+		const ids = new Map<number, number>();
+		for (const point of edit.changedPoints()) {
+			if (point.id > 0) {
+				project.construction[project.construction.findIndex(item => item.id === point.id)] = point;
+				moved.push(point.id);
+				continue;
+			}
+			const id = this.workspace.newId();
+			ids.set(point.id, id);
+			if (spline === undefined) timeline.insertConstruction({ ...point, id });
+			else timeline.insertConstructionBefore({ ...point, id }, spline);
+		}
+		draft.inputs = draft.inputs.map(input => input.kind === 'construction' ? { ...input, id: ids.get(input.id) ?? input.id } : input);
+		return moved;
 	}
 
 	cancelConstruction(): void {

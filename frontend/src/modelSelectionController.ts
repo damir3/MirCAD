@@ -11,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -279,11 +279,14 @@ export class ModelSelectionController {
 				return;
 			}
 			if (!entry) return;
+			if (constructionModes[entry.mode].kind === 'curve' && this.pickPathSpline(entry.id)) return;
 			const draft = this.tool === 'construct' ? this.workspace.construction.constructionDraft : undefined;
 			if (draft) {
 				const excluded = draft.id === undefined ? new Set<number>() : constructionDependents(this.workspace.documents.project.construction, new Set([draft.id]));
-				if (picksConstruction(constructionDraftPick(draft), constructionModes[entry.mode].kind) && !excluded.has(entry.id)) {
-					this.workspace.construction.acceptConstructionInput({ kind: 'construction', id: entry.id });
+				const { kind } = constructionModes[entry.mode];
+				if (picksConstruction(constructionDraftPick(draft), kind) && !excluded.has(entry.id)) {
+					const input = { kind: 'construction', id: entry.id } as const;
+					this.workspace.construction.acceptConstructionInput(kind === 'curve' ? { kind: 'pathCurve', curve: input } : input);
 				}
 				return;
 			}
@@ -331,6 +334,16 @@ export class ModelSelectionController {
 		} else {
 			this.selectModelFeature(feature);
 		}
+	}
+
+	/** Takes a spline from the tree for the path that a tool is picking. */
+	private pickPathSpline(id: number): boolean {
+		const target = { kind: 'construction', id } as const;
+		if (this.workspace.sweeping.pickingPath) this.workspace.sweeping.pickSweepPath(target);
+		else if (this.workspace.surfaceTools.pickingPath) this.workspace.surfaceTools.pickCurve(target);
+		else if (this.workspace.pathPatternToolController.pickingPath) this.workspace.pathPatternToolController.pickPath(target);
+		else return false;
+		return true;
 	}
 
 	private selectModelFeature(feature: Exclude<Feature, UnionFeature>): void {

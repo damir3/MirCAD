@@ -152,6 +152,18 @@ import tangentPlane from './assets/icons/plane-tangent.svg?raw';
 import perpendicularPlane from './assets/icons/plane-perpendicular.svg?raw';
 import planeAlongPath from './assets/icons/plane-along-path.svg?raw';
 import point from './assets/icons/point.svg?raw';
+import splineFit from './assets/icons/spline-fit.svg?raw';
+import splineEdit from './assets/icons/spline-edit.svg?raw';
+import splineAdd from './assets/icons/spline-add.svg?raw';
+import splineAuto from './assets/icons/spline-auto.svg?raw';
+import splineBound from './assets/icons/spline-bound.svg?raw';
+import splineFree from './assets/icons/spline-free.svg?raw';
+import splineNormal from './assets/icons/spline-normal.svg?raw';
+import splineTangent from './assets/icons/spline-tangent.svg?raw';
+import splineForward from './assets/icons/spline-forward.svg?raw';
+import splineReverse from './assets/icons/spline-reverse.svg?raw';
+import splineOpen from './assets/icons/spline-open.svg?raw';
+import splineClosed from './assets/icons/spline-closed.svg?raw';
 import spacePoint from './assets/icons/point-space.svg?raw';
 import vertexPoint from './assets/icons/point-vertex.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
@@ -337,6 +349,7 @@ export const constructionModeIcons: Record<ConstructionMode, string> = {
 	edgeAxis,
 	spacePoint,
 	vertexPoint,
+	fitSpline: splineFit,
 };
 
 export const axisPickSourceIcons: Record<AxisPickSource, string> = {
@@ -402,6 +415,12 @@ export const mircadIcons = {
 	plane,
 	axis,
 	point,
+	curve: splineFit,
+	splineEdit, splineAdd,
+	splineAuto, splineBound, splineFree,
+	splineNormal, splineTangent,
+	splineForward, splineReverse,
+	splineOpen, splineClosed,
 	new: newSketch,
 	newDocument,
 	newPart,

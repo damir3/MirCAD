@@ -1,7 +1,8 @@
+import { sketchSamplesAt } from '../constructionSnap';
 import { holeLocalPoint } from '../holeParameters';
 import { sketchCurves, type DisplayBody, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FaceProjection, type Point3, type PatternAxis, type CircularAxis, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
 import type { PlacedSketch } from '../partBuildService';
-import { regionReference, type Feature, type MirrorFeature, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
+import { regionReference, type Feature, type MirrorFeature, type CurveRef, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
 import { outwardFlip } from '../surfaceCurves';
 import type { Coordinates } from '../sketchProtocol';
 import type { PartGeometry } from './documentReport';
@@ -9,7 +10,7 @@ import { findGeometry } from './geometryQuery';
 import type { MeshReader } from './meshReader';
 import { Places } from './places';
 import { edgeTypes, faceTypes, sectionPlanes, type EdgeName, type FaceName, type GeometryQuery, type GeometryRef, type Triple } from './protocol';
-import { regionAt, regionsReport, sketchPointId } from './sketchView';
+import { regionAt, regionsReport, sketchPointId, sketchPointPlace } from './sketchView';
 
 export type Fields = Record<string, unknown>;
 type Kind = 'face' | 'edge';
@@ -287,7 +288,7 @@ export class References {
 		if (!isFields(value) || value.sketch === undefined) throw new Error('points is { "sketch": id, "points": ["hole1.center", …] }.');
 		onlyFields(value, ['sketch', 'points'], 'points');
 		const id = this.sketchId(value.sketch);
-		const { state: { snapshot, drawing } } = await this.model.sketch(id);
+		const { state: { snapshot, drawing }, plane, projection } = await this.model.sketch(id);
 		const names = this.model.sketchNames(id) ?? {};
 		const find = (ref: unknown): string => {
 			if (typeof ref !== 'string') throw new Error('Points of a sketch are given by name or ID.');
@@ -304,7 +305,13 @@ export class References {
 		};
 		const points = [...new Set(value.points === undefined ? alone() : listed(value.points).map(find))];
 		if (!points.length) throw new Error(`Sketch ${id} has no points apart from its curves. Name them: { "points": ["hole1.center"] }.`);
-		return points.map(point => ({ kind: 'sketchPoint', id, sample: JSON.stringify(['point', point]) }));
+		return points.map(point => {
+			// A point that holds a curve is known by the curve.
+			const place = drawing.pointIds?.includes(point) ? undefined : sketchPointPlace(snapshot, point);
+			const sample = place ? sketchSamplesAt({ id, plane, drawing, projection }, place)[0] : JSON.stringify(['point', point]);
+			if (!sample) throw new Error(`Nothing can be put on point ${point} of sketch ${id}. Take an end of a curve, the center of a circle or an arc, or a point of its own.`);
+			return { kind: 'sketchPoint', id, sample };
+		});
 	}
 
 	/** The closed areas that an operation takes: of sketches by number or by a point in them, and planar faces. */
@@ -415,10 +422,24 @@ export class References {
 		return { kind: 'face', ...await this.face(isName('face', value.face) || !isFields(value.face) ? value : value.face, 'plane') };
 	}
 
+	/** What an operation goes along: curves, and splines of the construction. */
 	async path(value: unknown): Promise<SweepPathRef[]> {
 		const path: SweepPathRef[] = [];
 		for (const entry of listed(value)) {
-			if (isFields(entry) && entry.kind !== undefined) path.push(entry as unknown as SweepPathRef);
+			if (isFields(entry) && entry.construction !== undefined && entry.kind === undefined) {
+				onlyFields(entry, ['construction'], 'path');
+				path.push({ kind: 'construction', id: this.places.constructionSpline(entry.construction, 'path') });
+			} else path.push(...await this.pathCurves(entry));
+		}
+		return path;
+	}
+
+	/** Curves of sketches and edges of bodies. */
+	async pathCurves(value: unknown): Promise<CurveRef[]> {
+		const path: CurveRef[] = [];
+		for (const entry of listed(value)) {
+			if (isFields(entry) && entry.kind !== undefined) path.push(entry as unknown as CurveRef);
+			else if (isFields(entry) && entry.construction !== undefined) throw new Error('Splines of the construction are paths for pipe, sweep, surface_sweep and path_pattern. Here, give curves of a sketch or edges.');
 			else if (isFields(entry) && entry.sketch !== undefined) {
 				onlyFields(entry, ['sketch', 'curves'], 'path');
 				const sketch = this.sketchId(entry.sketch);

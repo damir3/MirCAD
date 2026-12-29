@@ -89,7 +89,6 @@ export class WorkspaceRefreshController {
 			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,
 			profiles: countProfiles(this.workspace.profiles.profileSelection),
 			showUnion: this.workspace.tool === 'select' && Boolean(this.workspace.currentUnion),
-			showConstructionActions: !constructing && this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.documents.isOpening,
 			tools: [
 				{ button: this.workspace.newSketch, panel: this.workspace.newSketchSettings, active: pickingSketchPlane && !this.workspace.sketchPlaneEdit,
 					blocked: blocked('sketch'), showPanel: pickingSketchPlane && !this.workspace.documents.isOpening },
@@ -158,6 +157,7 @@ export class WorkspaceRefreshController {
 		this.workspace.extrusion.updateExtrudeButton();
 		this.workspace.updateHistoryButtons();
 		const pickMode = this.viewportPickMode();
+		this.workspace.view?.setPathSplines(this.workspace.sweeping.pickingPath || this.workspace.surfaceTools.pickingPath);
 		const sketchId = this.workspace.selectedSketch();
 		if (sketchId === undefined) {
 			this.workspace.selectedRegions = undefined;

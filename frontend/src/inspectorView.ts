@@ -22,7 +22,6 @@ interface InspectorControls {
 	profileCount: HTMLElement;
 	clearProfiles: HTMLButtonElement;
 	unionPanel: HTMLElement;
-	constructionActions: HTMLElement;
 }
 
 interface InspectorState {
@@ -34,7 +33,6 @@ interface InspectorState {
 	sketchPlaneName?: string;
 	profiles: number;
 	showUnion: boolean;
-	showConstructionActions: boolean;
 }
 
 export class InspectorView {
@@ -62,7 +60,6 @@ export class InspectorView {
 		controls.profileCount.classList.toggle('empty', state.profiles === 0);
 		controls.clearProfiles.hidden = state.profiles === 0;
 		controls.unionPanel.hidden = !state.showUnion;
-		controls.constructionActions.hidden = !state.showConstructionActions;
 	}
 
 	private updateButton({ button, active, blocked }: ToolShortcut, ready: boolean): void {

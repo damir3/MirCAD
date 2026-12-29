@@ -131,7 +131,7 @@ impl Part {
                     SweepPathItem::Edge { .. } => {
                         "An edge of the surface is unavailable. Choose it again.".to_owned()
                     }
-                    SweepPathItem::Sketch { .. } => error,
+                    SweepPathItem::Sketch { .. } | SweepPathItem::Space { .. } => error,
                 })?;
             let name = chosen.name()?;
             sides.extend(joined(pieces).into_iter().map(|curve| PatchSide {
@@ -155,6 +155,9 @@ impl SurfaceCurve {
                 .name
                 .clone()
                 .ok_or_else(|| "A sketch curve of the surface has no name.".into()),
+            SweepPathItem::Space { .. } => Err(
+                "A surface cannot go through a spline in space. Use the spline as a path.".into(),
+            ),
         }
     }
 }

@@ -1030,7 +1030,7 @@ export class TimelineBarController {
 						const item = constructionMap.get(entry.id);
 						if (item) {
 							hidden = !this.workspace.visibility.construction.group || this.workspace.visibility.construction.hidden.has(item.id);
-							const resolved = Boolean(constructionResolver.item(item.id));
+							const resolved = this.workspace.modelBuild.awaitingBodies || Boolean(constructionResolver.item(item.id));
 							info = describeConstruction(item, resolved, hidden, rolledBack);
 						}
 					}

@@ -728,6 +728,10 @@ pub enum SweepPathItem {
         body: BodyId,
         edge: EdgeKey,
     },
+    /// A spline in space: cubic Bezier segments end to end, each by its four control points.
+    Space {
+        segments: Vec<[[f64; 3]; 4]>,
+    },
 }
 
 #[derive(Deserialize)]

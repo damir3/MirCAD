@@ -273,6 +273,16 @@ function sketchSamples(data: SketchSnapSource, add: (point: Vector3, key?: strin
 	}
 }
 
+/** What a point can be hung on in a sketch at `place`: a point of its own, or an end, a middle or a center of a curve. */
+export function sketchSamplesAt(data: SketchSnapSource, place: Coordinates): string[] {
+	const at = new Vector3(...sketchPoint(data.plane, place));
+	const found: string[] = [];
+	sketchSamples(data, (point, key) => {
+		if (key && point.distanceToSquared(at) < 1e-10) found.push(key);
+	}, new Map());
+	return found;
+}
+
 export function sketchSnapPoints(data: SketchSnapSource, centers: ReadonlyMap<number, Point3> = new Map(), accept?: (reference: SnapPointReference | undefined) => boolean): Sample[] {
 	const normal = planeNormal(data.plane).toArray();
 	const points: Sample[] = [];

@@ -28,8 +28,8 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber' | 'history' | 'holdToolPreview'
 	| 'insertFeature' | 'liveSweepPath' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'primaryScenePick' | 'profileRequestSeq' | 'profileSteps' | 'refreshConstruction' | 'nextRequest' | 'restoreFeatureExpressions'
-	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
-	| 'selectedSketch' | 'selectedSketchLine' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector'
+	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedConstructionId' | 'selectedEdges' | 'selectedFeatureId'
+	| 'selectedSketch' | 'selectedSketchLine' | 'sketchSession' | 'sweeping' | 'timelineActiveCount' | 'tool' | 'updateInspector'
 	| 'view'
 >;
 
@@ -236,6 +236,7 @@ export class PrimitiveController {
 			this.primitiveDraft.path = [];
 			this.primitiveDraft.error = undefined;
 			this.syncPrimitive();
+			this.workspace.refreshConstruction();
 		};
 	}
 
@@ -269,6 +270,8 @@ export class PrimitiveController {
 			if (sketch !== undefined && this.workspace.selectedSketchLine !== undefined) {
 				initialPath.push({ kind: 'sketch', sketch, curve: this.workspace.selectedSketchLine });
 			} else {
+				const spline = this.workspace.sweeping.pathSpline(this.workspace.selectedConstructionId);
+				if (spline) initialPath.push(spline);
 				initialPath.push(...this.workspace.selectedEdges.map(edge => ({ kind: 'edge' as const, ...edge })));
 			}
 		}
@@ -895,7 +898,7 @@ export class PrimitiveController {
 		let pathSteps: SweepPathStep[] | undefined;
 		if (isPipe) {
 			const pathInputs = this.workspace.liveSweepPath(draft.path, this.primitiveChain.checked);
-			const { curves, edgePicks } = pathInputs;
+			const { polylines, edgePicks } = pathInputs;
 			pathSteps = pathInputs.pathSteps;
 			const steps = this.workspace.profileSteps();
 			const key = this.primitiveChain.checked && edgePicks.length ? modelPreviewKey(steps, edgePicks) : '';
@@ -905,13 +908,13 @@ export class PrimitiveController {
 				this.pipeChainRequest = this.workspace.nextRequest();
 				if (key) this.workspace.modelWorker.send({ type: 'edge-chain', request: this.pipeChainRequest, steps, edges: edgePicks });
 			}
-			const count = curves.length + edgePicks.length;
+			const count = polylines.length + edgePicks.length;
 			const path = element('primitive-path');
 			path.textContent = count ? `${count} selected` : 'Select in 3D';
 			path.classList.toggle('empty', !count);
 			button('primitive-clear-path').hidden = !draft.path.length;
 			setBlocked(button('primitive-clear-path'), checking);
-			this.workspace.view?.setSweepSelection([], [], curves.map(curve => curve.points3D), edgePicks, this.pipeChain);
+			this.workspace.view?.setSweepSelection([], [], polylines, edgePicks, this.pipeChain);
 			this.pipeSelectionActive = true;
 		} else if (this.pipeSelectionActive) {
 			this.workspace.view?.setSweepSelection([], [], [], [], []);
@@ -933,23 +936,23 @@ export class PrimitiveController {
 		gearInfo.hidden = !gearInfo.textContent;
 		const step = feature && this.primitiveModelStep(feature, pathSteps);
 		const previewStep = step?.kind === 'primitive' && plane && !mated ? { ...step, support: null, plane } : step;
-		const needsPathBodies = previewStep?.kind === 'pipe' && previewStep.path.some(item => item.kind === 'edge' || item.support);
+		const needsPathBodies = previewStep?.kind === 'pipe' && previewStep.path.some(item => item.kind === 'edge' || (item.kind === 'sketch' && item.support));
 		this.requestPrimitivePreview(previewStep, needsPathBodies ? this.workspace.profileSteps()
 			: mate !== undefined ? this.gearChainSteps(mate) : []);
 		const hint = element('primitive-hint');
 		hint.textContent = draft.error ?? (draft.pending ? 'Checking geometry…'
-			: isPipe && !pathSteps?.length ? 'Select sketch curves or body edges to define the path.'
+			: isPipe && !pathSteps?.length ? draft.path.length ? 'The path is unavailable. Clear it and select it again.' : 'Select sketch curves, body edges or splines to define the path.'
 			: mated ? gearProblem ?? draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : '')
-			: draft.pickingProfile ? 'Select an origin plane, construction plane or planar face.'
+			: !isPipe && draft.pickingProfile ? 'Select an origin plane, construction plane or planar face.'
 			: !isPipe && !plane ? 'Loading the placement plane…'
-			: draft.pickingPoint ? 'Pick a point on the plane grid or select a reference point. Hold Alt to pick only on the plane.'
+			: !isPipe && draft.pickingPoint ? 'Pick a point on the plane grid or select a reference point. Hold Alt to pick only on the plane.'
 			: missingPoint ? 'The selected point is unavailable. Select a point again.'
 			: gearProblem ?? draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
 		hint.hidden = !hint.textContent;
 		// Problems with the values read in red; guidance and progress do not.
 		const problem = draft.error ?? (draft.pending || (isPipe && !pathSteps?.length) ? undefined
 			: mated ? gearProblem ?? draft.previewError
-			: draft.pickingProfile || (!isPipe && !plane) || draft.pickingPoint ? undefined
+			: !isPipe && (draft.pickingProfile || !plane || draft.pickingPoint) ? undefined
 			: missingPoint ? hint.textContent : gearProblem ?? draft.previewError);
 		hint.toggleAttribute('data-error', Boolean(problem) && hint.textContent === problem);
 		const missingTarget = step && step.operation !== 'new' && step.target === null;

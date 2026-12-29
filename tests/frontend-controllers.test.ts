@@ -475,6 +475,53 @@ test('a rebuild shows how much of the part is built, and the percent only rises'
 	assert.equal(shown.at(-1), 'Rebuilding part… 16%');
 });
 
+test('what stands on bodies is missing only once they are built', async () => {
+	const project = emptyProject();
+	const box: Feature = {
+		kind: 'primitive', id: 1, support: null, point: [0, 0, 0], operation: 'new', target: null,
+		shape: { type: 'box', length: 2, width: 2, height: 2 },
+	};
+	project.features.push(box);
+	let opening = true;
+	const refreshed: boolean[] = [];
+	const model: ModelBuildCoordinator = new ModelBuildCoordinator({
+		send: noop,
+		projectFace: async () => { throw new Error('Unexpected projection'); },
+		pointSource: async () => { throw new Error('Unexpected point source'); },
+		bodyIds: async () => [1],
+	}, () => project, () => new Map(), () => opening, {
+		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => project.features.length, status: () => undefined,
+		blockedStatus: id => `Operation ${id} is blocked`, lostEdgesStatus: () => 'Part built.',
+	}, {
+		states: new Map(), setState: noop,
+		solveProjection: async () => { throw new Error('Unexpected solve'); }, updateDrafts: async () => {},
+	}, {
+		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
+		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, revealUnusedSurfaces: noop, refreshConstruction: noop,
+		downloadModel: noop, refresh: () => refreshed.push(model.awaitingBodies),
+	});
+	assert.equal(model.awaitingBodies, true, 'a document is being opened');
+	opening = false;
+	model.clear(false, true);
+	const built = () => model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [], lostEdges: [] });
+	await model.rebuild();
+	assert.ok(refreshed.length > 1 && refreshed.every(Boolean), 'the part has no bodies yet');
+	built();
+	assert.equal(refreshed.at(-1), false);
+
+	// These end without an answer of the worker: the same steps, none that is active, and no operations.
+	for (const change of [noop, () => { box.suppressed = true; }, () => { project.features.length = 0; }]) {
+		change();
+		refreshed.length = 0;
+		await model.rebuild();
+		assert.equal(refreshed.at(-1), false);
+	}
+	model.clear(false, true);
+	model.workerFailed(new Error('The kernel stopped'));
+	assert.equal(refreshed.at(-1), false);
+});
+
 test('completing an obsolete build plan leaves the latest geometry and worker revision intact', async () => {
 	const project = emptyProject();
 	project.features.push({

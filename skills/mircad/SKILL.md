@@ -1,6 +1,6 @@
 ---
 name: mircad
-description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid, surface and sheet metal modeling, flat patterns with bend tables, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, editable .mircad projects, and STEP, STL, 3MF or DXF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
+description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid, surface and sheet metal modeling, cables and tubes along splines in space, flat patterns with bend tables, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, editable .mircad projects, and STEP, STL, 3MF or DXF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
 license: MATL-1.0 (see LICENSE)
 ---
 
@@ -57,6 +57,29 @@ For a 100 × 60 mm tray with 25 mm walls, send the following operations in an em
 ```
 
 The flat pattern is 143.05 × 103.05 mm with four bends.
+
+## Run a cable, a hose or a bent wire
+
+A route in space needs no sketch. Make a spline with `add_construction` and mode `fitSpline`, then a `pipe` or a `sweep` with `"path": {"construction": "$name"}`. Call `describe_operations` with kinds `["construction"]` for all fields.
+
+- Give the places it goes through in `points`. Take ends on the model by a face or an edge, not by coordinates, so that the cable follows when the model changes.
+- Set `tangents` where the cable leaves a part: a `face` makes it stand square there. Leave the other points to the spline.
+- The answer gives where the points are, the length and `leastBendRadius`. The outside diameter must stay below twice that radius. If it does not, spread the points or make the end handles shorter.
+- To reroute, use `edit_construction` with `"move": [{"point": 2, "to": [50, 30, 4]}]`. The other points and the tangents stay, and the pipe follows.
+- The points belong to the spline. Make a construction point only for a place that other operations need too, and name it in `points` as `{"construction": id}`.
+- `check` compares bodies, so it does not tell when turns of one coil run into each other. Space their points by more than the diameter, and look at the result.
+
+In an empty part, this makes a plug with a cable that leaves it squarely:
+
+```json
+[
+  {"op":"add_feature","as":"plug","kind":"primitive","shape":{"type":"box","length":20,"width":12,"height":8}},
+  {"op":"add_construction","as":"route","mode":"fitSpline",
+   "points":[{"face":{"body":"$plug","normal":"X"}},[50,20,4],[80,60,20]],
+   "tangents":[{"point":"first","face":{"body":"$plug","normal":"X"},"length":12}]},
+  {"op":"add_feature","as":"cable","kind":"pipe","path":{"construction":"$route"},"diameter":4,"operation":"new"}
+]
+```
 
 ## Rebuild a part from a mesh
 

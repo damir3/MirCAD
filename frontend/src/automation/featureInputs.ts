@@ -377,7 +377,7 @@ const basicInputs: Record<string, OperationInput> = {
 	path_pattern: {
 		summary: 'Repeats bodies, faces or operations along curves.',
 		fields: {
-			...selectionFields, path: '{ "sketch": id, "curves": [names or ids] }, all of its curves without curves; or { "body": 1, … } for edges.', quantity: 'How many, with the original.',
+			...selectionFields, path: '{ "sketch": id, "curves": [names or ids] }, all of its curves without curves; { "body": 1, … } for edges; or { "construction": id } for a spline.', quantity: 'How many, with the original.',
 			spacing: 'Along the path.', startType: 'distance (default) with startDistance, or fraction with startFraction from 0 to 1.', distribution: 'one_direction (default) or symmetric.',
 			orientation: 'identical (default), or path_direction to turn with the path.', flipDirection: 'true goes the other way.', ...kept, ...skipped,
 		},

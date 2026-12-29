@@ -146,13 +146,13 @@ export interface PatchFeature {
 	boundary: PatchSide[];
 }
 
-export type PatchSide = SweepPathRef & PatchSideSettings;
+export type PatchSide = CurveRef & PatchSideSettings;
 
 /** Strips of straight lines from edges and sketch curves. */
 export interface RuledFeature extends Omit<RuledStep, 'edges' | 'axis'> {
 	name?: string;
 	suppressed?: boolean;
-	edges: SweepPathRef[];
+	edges: CurveRef[];
 	/** What `direction` goes along: a sketch line, the normal of a flat face or the axis of a round one. */
 	axis?: AxisRef;
 }
@@ -163,7 +163,7 @@ export interface SurfaceLoftFeature {
 	id: number;
 	name?: string;
 	suppressed?: boolean;
-	profiles: SweepPathRef[][];
+	profiles: CurveRef[][];
 }
 
 /** Curves of a sketch swept along a path into a surface. The parameters are those of Sweep. */
@@ -442,9 +442,13 @@ export interface LoftFeature {
 	target: number | null;
 }
 
-export type SweepPathRef =
+/** A curve of a sketch or an edge of a body. */
+export type CurveRef =
 	| { kind: 'sketch'; sketch: number; curve: string }
 	| ({ kind: 'edge' } & EdgePick);
+
+/** A part of a path: a curve, or a whole spline of the construction. */
+export type SweepPathRef = CurveRef | { kind: 'construction'; id: number };
 
 export interface SweepFeature {
 	kind: 'sweep';
@@ -1163,7 +1167,16 @@ export function edgeSupports(edge: EdgeKey): FaceKey[] {
 }
 
 export function featureSupports(project: Project, feature: Feature): FaceKey[] {
-	const keys = featurePointInputs(project, feature).flatMap(input => {
+	return [...inputSupports(project, featurePointInputs(project, feature)), ...geometrySupports(project, feature)];
+}
+
+/** The faces that an item of the construction stands on, also through the items and sketches it is made from. */
+export function constructionSupports(project: Project, id: number): FaceKey[] {
+	return inputSupports(project, pointReferenceInputs(project.construction, [{ kind: 'construction', id }]));
+}
+
+function inputSupports(project: Project, inputs: ReturnType<typeof featurePointInputs>): FaceKey[] {
+	return inputs.flatMap(input => {
 		switch (input.kind) {
 			case 'face':
 			case 'faceAxis': return [input.face];
@@ -1181,7 +1194,6 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 			default: return [];
 		}
 	});
-	return [...keys, ...geometrySupports(project, feature)];
 }
 
 function patternSupports(feature: PatternFeature): FaceKey[] {
@@ -1257,7 +1269,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		for (const item of feature.path) {
 			if (item.kind === 'edge') {
 				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
-			} else {
+			} else if (item.kind === 'sketch') {
 				const support = project.sketches.find(sketch => sketch.id === item.sketch)?.support;
 				if (support) keys.push(support);
 			}
@@ -1298,7 +1310,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		for (const item of feature.path) {
 			if (item.kind === 'edge') {
 				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
-			} else {
+			} else if (item.kind === 'sketch') {
 				const support = project.sketches.find(sketch => sketch.id === item.sketch)?.support;
 				if (support) keys.push(support);
 			}
@@ -1307,6 +1319,25 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	return keys;
 }
 
+export function samePathItem(a: SweepPathRef, b: SweepPathRef): boolean {
+	switch (a.kind) {
+		case 'sketch': return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
+		case 'edge': return b.kind === 'edge' && sameEdgePick(a, b);
+		case 'construction': return b.kind === 'construction' && a.id === b.id;
+	}
+}
+
+/** Whether an operation goes along a path. */
+export function followsPath(feature: Feature): feature is SweepFeature | PipeFeature | SurfaceSweepFeature | PathPatternFeature {
+	return feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'surface_sweep' || feature.kind === 'path_pattern';
+}
+
+/** The splines of the construction that a path goes along. */
+export function pathSplines(path: readonly SweepPathRef[]): Extract<SweepPathRef, { kind: 'construction' }>[] {
+	return path.filter(item => item.kind === 'construction');
+}
+
+/** The points, planes and splines an operation refers to. */
 export function featurePointReferences(feature: Feature): PointReference[] {
 	if (feature.kind === 'hole') return [...holeCenterReferences(feature.position)];
 	if (feature.kind === 'move') {
@@ -1323,6 +1354,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 		return feature.tools.flatMap(tool => tool.kind === 'construction' ? [{ kind: 'construction' as const, id: tool.id }] : []);
 	}
 	if (feature.kind === 'cell_grid') return feature.anchorReference ? [feature.anchorReference] : [];
+	if (followsPath(feature)) return pathSplines(feature.path);
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
 }
 
@@ -1864,6 +1896,41 @@ export function readProjectData(value: unknown): ProjectFile {
 				throw new Error('Invalid construction point dependency.');
 			}
 			return reference;
+		}
+		function readSketch(value: unknown): number {
+			const sketch = id(value);
+			const entry = sketches.find(candidate => candidate.id === sketch);
+			if (!entry || (entry.support && !priorFeatures.has(entry.support.feature))) {
+				throw new Error('Invalid sketch dependency.');
+			}
+			return sketch;
+		}
+		function readCurveRef(entry: unknown, label: string): CurveRef {
+			const item = object(entry);
+			if (item.kind === 'sketch' && typeof item.curve === 'string') {
+				return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
+			}
+			if (item.kind === 'edge') {
+				return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
+			}
+			throw new Error(`Invalid ${label} path.`);
+		}
+		function readCurveList(entries: unknown, label: string): CurveRef[] {
+			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
+			return entries.map(entry => readCurveRef(entry, label));
+		}
+		/** A path may also go along splines of the construction. */
+		function readPath(entries: unknown, label: string): SweepPathRef[] {
+			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
+			return entries.map((entry): SweepPathRef => {
+				const item = object(entry);
+				if (item.kind !== 'construction') return readCurveRef(entry, label);
+				const spline = id(item.id);
+				if (!construction.some(candidate => candidate.id === spline && constructionModes[candidate.mode].kind === 'curve')) {
+					throw new Error('Invalid construction spline dependency.');
+				}
+				return { kind: 'construction', id: spline };
+			});
 		}
 		if (kind === 'thread') {
 			const rawSettings = object(feature.settings);
@@ -2629,22 +2696,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		}
 		if (kind === 'path_pattern') {
 			const selection = readPatternSelection();
-			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error('Choose a path for Pattern on Path.');
-			const path: SweepPathRef[] = feature.path.map((entry): SweepPathRef => {
-				const item = object(entry);
-				if (item.kind === 'sketch' && typeof item.curve === 'string') {
-					const sketch = id(item.sketch);
-					const found = sketches.find(candidate => candidate.id === sketch);
-					if (!found || (found.support && !priorFeatures.has(found.support.feature))) {
-						throw new Error('Invalid sketch dependency.');
-					}
-					return { kind: 'sketch', sketch, curve: item.curve };
-				}
-				if (item.kind === 'edge') {
-					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
-				}
-				throw new Error('Invalid pattern path item.');
-			});
+			const path = readPath(feature.path, 'Pattern on Path');
 			const tangentChain = feature.tangentChain ?? true;
 			if (typeof tangentChain !== 'boolean') throw new Error('Invalid tangent chain setting.');
 			const quantity = feature.quantity ?? 4;
@@ -2738,14 +2790,6 @@ export function readProjectData(value: unknown): ProjectFile {
 		}
 		if (kind !== 'extrusion' && kind !== 'bend' && kind !== 'contour_flange' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'ruled'
 			&& kind !== 'surface_loft' && kind !== 'surface_sweep' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
-		function readSketch(value: unknown): number {
-			const sketch = id(value);
-			const entry = sketches.find(candidate => candidate.id === sketch);
-			if (!entry || (entry.support && !priorFeatures.has(entry.support.feature))) {
-				throw new Error('Invalid sketch dependency.');
-			}
-			return sketch;
-		}
 		function readAxis(value: unknown): AxisRef {
 			const ref = object(value);
 			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
@@ -2773,20 +2817,6 @@ export function readProjectData(value: unknown): ProjectFile {
 			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
 			return { axis: readAxis(value.axis), extent, direction, angle, angle2 };
 		}
-		function readCurveRef(entry: unknown, label: string): SweepPathRef {
-			const item = object(entry);
-			if (item.kind === 'sketch' && typeof item.curve === 'string') {
-				return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
-			}
-			if (item.kind === 'edge') {
-				return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
-			}
-			throw new Error(`Invalid ${label} path.`);
-		}
-		function readCurvePath(entries: unknown, label: string): SweepPathRef[] {
-			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
-			return entries.map(entry => readCurveRef(entry, label));
-		}
 		function readSweepShape({ orientation = 'parallel', twist = 0, endScale = 1 }: Record<string, unknown>): Pick<SweepFeature, 'orientation' | 'twist' | 'endScale'> {
 			if ((orientation !== 'parallel' && orientation !== 'perpendicular') || typeof twist !== 'number' || !validSweepTwist(twist)
 				|| typeof endScale !== 'number' || !validSweepScale(endScale)) throw new Error('Invalid Sweep parameters.');
@@ -2805,13 +2835,13 @@ export function readProjectData(value: unknown): ProjectFile {
 				}) };
 			} else if (kind === 'surface_loft') {
 				if (!Array.isArray(feature.profiles) || feature.profiles.length < 2) throw new Error('Choose at least two profiles for Loft.');
-				made = { kind, ...common, profiles: feature.profiles.map(profile => readCurvePath(profile, 'Loft')) };
+				made = { kind, ...common, profiles: feature.profiles.map(profile => readCurveList(profile, 'Loft')) };
 			} else {
 				const { mode, distance, angle = 0, alternate = false } = feature;
 				if ((mode !== 'normal' && mode !== 'tangent' && mode !== 'direction') || typeof distance !== 'number' || typeof angle !== 'number'
 					|| !validRuled(distance, angle) || typeof alternate !== 'boolean') throw new Error('Invalid Ruled parameters.');
 				made = {
-					kind, ...common, edges: readCurvePath(feature.edges, 'Ruled'), mode, distance, angle,
+					kind, ...common, edges: readCurveList(feature.edges, 'Ruled'), mode, distance, angle,
 					...(alternate ? { alternate } : {}), ...(mode === 'direction' ? { axis: readAxis(feature.axis) } : {}),
 				};
 			}
@@ -2854,7 +2884,7 @@ export function readProjectData(value: unknown): ProjectFile {
 				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...turn, suppressed };
 			}
 			if (kind === 'surface_sweep') {
-				const path = readCurvePath(feature.path, 'Sweep');
+				const path = readPath(feature.path, 'Sweep');
 				const { chainSelection = true } = feature;
 				if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
 				const shape = readSweepShape(feature);
@@ -2882,7 +2912,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		}
 		if (kind === 'sweep' || kind === 'pipe') {
 			const label = kind === 'sweep' ? 'Sweep' : 'Pipe';
-			const path = readCurvePath(feature.path, label);
+			const path = readPath(feature.path, label);
 			const chainSelection = feature.chainSelection ?? true;
 			if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
 			if (kind === 'pipe') {

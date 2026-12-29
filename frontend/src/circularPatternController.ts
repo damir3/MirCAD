@@ -1,7 +1,7 @@
 import { Matrix4, Vector3 } from 'three';
 import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
-import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
-import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { applyPointMatrix, constructionGeometryCenter, copiedGeometry, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
+import { copiesConstruction, initialPatternSelection, patternObjectControl, splineCopyRefusal, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
@@ -262,7 +262,8 @@ export class CircularPatternController {
 
 	pickConstruction(id: number): void {
 		const edit = this.circularEdit;
-		if (!edit || !this.workspace.constructionEntry(id)) return;
+		const item = this.workspace.constructionEntry(id);
+		if (!edit || !item) return;
 		if (edit.pickSlot === 'axis') {
 			const geom = this.workspace.constructionResolver().item(id)?.geometry;
 			if (geom?.kind === 'axis') {
@@ -271,9 +272,8 @@ export class CircularPatternController {
 			}
 		}
 		if (edit.pickSlot !== 'objects' || edit.object !== 'construction') return;
-		edit.constructionIds = edit.constructionIds.includes(id)
-			? edit.constructionIds.filter(entry => entry !== id)
-			: [...edit.constructionIds, id];
+		if (!copiesConstruction(item)) return this.workspace.show(splineCopyRefusal);
+		edit.constructionIds = toggleId(edit.constructionIds, id);
 		this.workspace.updateInspector(false);
 	}
 
@@ -401,8 +401,8 @@ export class CircularPatternController {
 		} else {
 			const resolver = this.workspace.constructionResolver();
 			for (const id of edit.constructionIds) {
-				const resolved = resolver.item(id);
-				if (resolved) centers.push(constructionGeometryCenter(resolved.geometry));
+				const geometry = copiedGeometry(resolver.item(id));
+				if (geometry) centers.push(constructionGeometryCenter(geometry));
 			}
 		}
 		if (!centers.length) return undefined;
@@ -622,12 +622,12 @@ export class CircularPatternController {
 				for (const matrix of matrices) {
 					for (const id of edit.constructionIds) {
 						const item = this.workspace.constructionEntry(id);
-						const resolved = item && resolver.item(item.id);
-						if (!item || !resolved) continue;
+						const geometry = item && copiedGeometry(resolver.item(item.id));
+						if (!item || !geometry) continue;
 						nextPreview.push({
 							id: tempId--,
 							name: item.name,
-							geometry: transformConstructionGeometry(resolved.geometry, matrix),
+							geometry: transformConstructionGeometry(geometry, matrix),
 							selected: false,
 							reference: false,
 						});
@@ -769,8 +769,8 @@ export class CircularPatternController {
 			const resolver = this.workspace.constructionResolver();
 			const sources = edit.constructionIds.flatMap(id => {
 				const item = this.workspace.constructionEntry(id);
-				const resolved = item && resolver.item(item.id);
-				return item && resolved ? [{ item, geometry: resolved.geometry }] : [];
+				const geometry = item && copiedGeometry(resolver.item(item.id));
+				return item && geometry ? [{ item, geometry }] : [];
 			});
 			if (!sources.length) return;
 			const before = this.workspace.checkpoint();

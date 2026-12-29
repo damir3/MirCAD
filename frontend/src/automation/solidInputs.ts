@@ -8,7 +8,10 @@ import { planeForms, pointForms } from './places';
 import type { PartOperation } from './protocol';
 import { isTriple, type Fields, type References } from './references';
 
-export const pathField = '{ "sketch": id, "curves": [names or ids] }, all of its curves without curves; or edges by refs or a filter: { "body": 1, … }. A list joins them.';
+const curveForms = '{ "sketch": id, "curves": [names or ids] }, all of its curves without curves; or edges by refs or a filter: { "body": 1, … }';
+/** The curves that a surface starts from. */
+export const curvesField = `${curveForms}. A list joins them.`;
+export const pathField = `${curveForms}; or { "construction": id } for a spline in space, made with add_construction and fitSpline. A list joins them.`;
 export const sweepFields = {
 	chainSelection: 'true (default) goes on along what runs on smoothly.',
 	orientation: 'perpendicular (default) turns the profile with the path; parallel keeps it as it was drawn.',

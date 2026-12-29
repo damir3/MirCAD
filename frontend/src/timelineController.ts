@@ -88,6 +88,12 @@ export class TimelineController {
 		this.insert({ kind: 'construction', item });
 	}
 
+	/** Puts a construction item right before another one, which is made from it. */
+	insertConstructionBefore(item: ConstructionItem, id: number): void {
+		this.stopPlayback();
+		insertTimelineItem(this.workspace.documents.project, { kind: 'construction', item }, this.entries().findIndex(entry => entry.id === id));
+	}
+
 	private insert(entry: NewTimelineItem): void {
 		this.stopPlayback();
 		this.normalizeTimelineMarker();

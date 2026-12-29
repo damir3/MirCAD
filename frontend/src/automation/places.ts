@@ -1,7 +1,7 @@
 import { Vector3 } from 'three';
 import { alignSnapFrame, fixedSnapFrame, type AlignPointReference, type AlignSide, type AlignSnap } from '../align';
 import type { Frame } from '../assembly';
-import { constructionModes, type AxisInput, type BodyPointReference, type ConstructionGeometry, type ConstructionInput, type ConstructionKind, type PlaneInput, type PointReference } from '../construction';
+import { constructionModes, type AxisInput, type BodyPointReference, type ConstructionGeometry, type ConstructionInput, type ConstructionItem, type ConstructionKind, type PlaneInput, type PointReference } from '../construction';
 import { faceSnaps, resolveSnap } from '../jointSnaps';
 import type { DisplayBody, DatumAxis, DraftNeutralPlane, GlobalAxis, SheetPiece } from '../modelProtocol';
 import type { Feature, SplitBodyFeatureTool } from '../project';
@@ -68,7 +68,7 @@ export class Places {
 		const item = construction.find(({ id }) => id === value);
 		if (!item) throw new Error(`${what}: there is no construction item ${String(value)}. There ${construction.length ? `are: ${construction.map(({ id, name }) => `${id} (${name})`).join(', ')}` : 'are none: make one with add_construction'}.`);
 		const { kind } = constructionModes[item.mode];
-		if (!kinds.includes(kind)) throw new Error(`${what} takes ${kinds.join(' or ')}, and “${item.name}” is ${kind === 'axis' ? 'an axis' : `a ${kind}`}.`);
+		if (!kinds.includes(kind)) throw new Error(`${what} takes ${kinds.map(name => name === 'curve' ? 'a spline' : name).join(' or ')}, and “${item.name}” is ${kind === 'axis' ? 'an axis' : kind === 'curve' ? 'a spline' : `a ${kind}`}.`);
 		return item.id;
 	}
 
@@ -82,6 +82,24 @@ export class Places {
 
 	constructionPlane(value: unknown, what: string): number {
 		return this.construction(value, ['plane'], what);
+	}
+
+	constructionSpline(value: unknown, what: string): number {
+		return this.construction(value, ['curve'], what);
+	}
+
+	isSpline(value: unknown): boolean {
+		return this.items.some(({ id, mode }) => id === value && constructionModes[mode].kind === 'curve');
+	}
+
+	/** The construction of the part. */
+	get items(): readonly ConstructionItem[] {
+		return this.model.project.construction;
+	}
+
+	/** Places these items on the model. They need not be in the part yet. */
+	resolver(items: readonly ConstructionItem[], inputs: readonly ConstructionInput[]) {
+		return constructionResolver(this.model, items, inputs);
 	}
 
 	async plane(value: unknown, what: string): Promise<PlaneInput> {

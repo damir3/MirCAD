@@ -109,6 +109,38 @@ test('without a browser, a part is built, changed, undone, saved and opened agai
 	assert.equal((await again.call('open_file', { path: 'plate.mircad' })).value.error, 'not_allowed');
 });
 
+test('without a browser, a coiled cable joins two plugs, follows them, and its file opens again', options, async context => {
+	const folder = folderOf(context);
+	const { ok, edit } = await start(context, folder);
+	assert.ok((await ok('describe_operations', { kinds: ['construction'] })).kinds.construction.modes.fitSpline.fields.tangents);
+	const plug = (as: string, at: number[]) => ({ op: 'add_feature', as, kind: 'primitive', shape: { type: 'box', length: 20, width: 12, height: 8 }, at });
+	const coil = Array.from({ length: 25 }, (_, i) => [30 * Math.sin(i * Math.PI / 4), 30 - 30 * Math.cos(i * Math.PI / 4), 4 + i * 0.75]);
+	const out = { face: { body: '$from', normal: 'X' } }, back = { face: { body: '$to', normal: '-X' } };
+	const { created, bodies } = await edit([
+		plug('from', [-50, 0, 0]), plug('to', [70, 0, 20]),
+		{ op: 'add_construction', as: 'route', mode: 'fitSpline', points: [out, ...coil, back], tangents: [{ point: 'first', ...out }, { point: 'last', ...back }] },
+		{ op: 'add_feature', as: 'cable', kind: 'pipe', path: { construction: '$route' }, diameter: 4, operation: 'new' },
+	]);
+	const [route, cable] = ['route', 'cable'].map(name => created.find(({ as }: Value) => as === name));
+	assert.equal(route.points.length, 27);
+	assert.deepEqual(route.tangents.map(({ point, direction }: Value) => [point, direction]), [[1, [1, 0, 0]], [27, [1, 0, 0]]]);
+	assert.ok(route.leastBendRadius > 2, String(route.leastBendRadius));
+	near(bodies.added.find(({ id }: Value) => id === cable.id).volume / (4 * Math.PI * route.length), 1, 2e-3);
+
+	const [, to] = (await ok('get_document', { include: ['timeline'] })).part.timeline;
+	const moved = await edit([{ op: 'edit_feature', id: to.id, set: { at: [90, 0, 20] } }]);
+	near(moved.bodies.changed.find(({ id }: Value) => id === cable.id).bounds.max[0], 80);
+	const length = async () => (await ok('get_document', { include: ['bodies', 'construction'] })).part.construction.at(-1).length;
+	assert.ok(await length() > route.length + 15);
+	const { edited: [pulled] } = await edit([{ op: 'edit_construction', id: route.id, mode: 'fitSpline', move: [{ point: 14, to: [0, 66, 13] }] }]);
+	assert.deepEqual([pulled.points.length, pulled.points[13], pulled.tangents.length], [27, [0, 66, 13], 2]);
+	const longer = await length();
+	const { path } = await ok('save_copy', { path: 'cable.mircad' });
+	await ok('new_document');
+	await ok('open_file', { path });
+	near(await length(), longer);
+});
+
 test('a belt pulley is made and changed, and its file opens again', options, async context => {
 	const folder = folderOf(context);
 	const { call, ok, edit, version } = await start(context, folder);

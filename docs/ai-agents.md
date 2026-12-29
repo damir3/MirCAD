@@ -78,7 +78,7 @@ Add them to the arguments of the server.
 ## Tools
 
 - `get_status` reports the open document and the state of the last build.
-- `get_document` describes the parameters, the timeline and bodies of a part, its references, and the assembly with its exploded view. It gives the sheet metal rule and the size and bends of flat patterns, and can list the bill of materials.
+- `get_document` describes the parameters, the timeline and bodies of a part, the length and the least bend radius of its splines, its references, and the assembly with its exploded view. It gives the sheet metal rule and the size and bends of flat patterns, and can list the bill of materials.
 - `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
 - `read_reference` finds the planes, cylinders, cones, and spheres of an imported mesh with their sizes, and gives its section by a plane as lines, circles, arcs, and splines.
 - `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
@@ -86,7 +86,7 @@ Add them to the arguments of the server.
 - `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
 - `try_motion` takes joints through a range of values, without changing the document. It tells whether the mechanism can follow, how far each joint goes, and where chosen points move, and it can compare the motion with formulas.
 - `describe_operations` explains to the agent how to draw sketches, which operations it can add, how to make sheet metal parts, and how joints work, with examples.
-- `edit_part` draws sketches with constraints and dimensions, and adds any solid, surface, or sheet metal operation of MirCAD, and construction geometry, also on a mesh. A sketch can take curves from the section of a mesh. It sets the sheet metal rule and lays flat patterns out on a sheet. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
+- `edit_part` draws sketches with constraints and dimensions, and adds any solid, surface, or sheet metal operation of MirCAD, and construction geometry, also on a mesh. That includes splines in space for cables, hoses, and bent wires. A sketch can take curves from the section of a mesh. It sets the sheet metal rule and lays flat patterns out on a sheet. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
 - `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
 - `undo_redo` takes the agent's own changes back, or makes them again.

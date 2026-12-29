@@ -1,9 +1,9 @@
 import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
-import type { PointAnchor, PointReference } from './construction';
+import type { PointAnchor, PointReference, SplineGeometry } from './construction';
 import { expandSketchTangentChain, maxFlangeAngle, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
 import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FlangeStep, FlatPatternStep, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RefoldStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate, UnfoldStep } from './modelProtocol';
-import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
+import { featurePointInputs, featureSketchIds, hasSketchInputs, pathSplines } from './project';
 import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, FlangeFeature, FlatPatternFeature, HemFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RefoldFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature, UnfoldFeature } from './project';
 import type { Relief } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
@@ -228,11 +228,13 @@ function collectWorldSketchCurves<Sketch extends Pick<SketchFeature, 'id'>>(
 	return candidates;
 }
 
+/** A path as the kernel takes it. Sketch curves that are gone are left out, but without one of its splines a path has no steps. */
 export function resolveSweepPath<Sketch extends Pick<SketchFeature, 'id'>>(
 	sketches: readonly Sketch[],
 	path: readonly SweepPathRef[], chainSelection: boolean,
 	allowedSketch: Parameters<typeof collectWorldSketchCurves<Sketch>>[1],
 	getState: Parameters<typeof collectWorldSketchCurves<Sketch>>[2],
+	getSpline: (id: number) => SplineGeometry | undefined,
 ) {
 	const seeds = path.flatMap(entry => entry.kind === 'sketch' ? [{ sketchId: entry.sketch, curveId: entry.curve }] : []);
 	const edgePicks = path.flatMap((entry): EdgePick[] => entry.kind === 'edge' ? [{ body: entry.body, edge: entry.edge }] : []);
@@ -241,11 +243,28 @@ export function resolveSweepPath<Sketch extends Pick<SketchFeature, 'id'>>(
 		const match = candidates.find(candidate => candidate.sketchId === seed.sketchId && candidate.curveId === seed.curveId);
 		return match ? [match] : [];
 	});
-	const pathSteps: SweepPathStep[] = [
+	const splineRefs = pathSplines(path);
+	const splines = splineRefs.flatMap(({ id }) => {
+		const geometry = getSpline(id);
+		return geometry ? [{ id, points3D: splinePoints(geometry), step: splineStep(geometry) }] : [];
+	});
+	const pathSteps: SweepPathStep[] = splines.length < splineRefs.length ? [] : [
 		...curves.map(({ plane, segments }): SweepPathStep => ({ kind: 'sketch', support: null, plane, segments })),
+		...splines.map(({ step }) => step),
 		...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
 	];
-	return { curves, edgePicks, pathSteps };
+	/** The sketch curves and splines, to show as selected. */
+	const polylines = [...curves, ...splines].map(({ points3D }) => points3D);
+	return { curves, edgePicks, splines, polylines, pathSteps };
+}
+
+/** Points along a spline, for drawing it. */
+export function splinePoints({ path }: SplineGeometry): Point3[] {
+	return path.outline().map(({ point }) => point);
+}
+
+function splineStep({ curve }: SplineGeometry): SweepPathStep {
+	return { kind: 'space', segments: curve.flatMap(segment => segment.type === 'cubic' ? [[segment.p0, segment.p1, segment.p2, segment.p3]] : []) };
 }
 
 export function resolveSplitBodyTool(

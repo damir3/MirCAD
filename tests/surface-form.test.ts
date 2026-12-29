@@ -7,6 +7,7 @@ import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
+import { resolveConstruction } from '../frontend/src/construction';
 import { resolveFeature } from '../frontend/src/featureParameters';
 import { datumFrame } from '../frontend/src/modelInputs';
 import { sketchCurves, type BodySummary, type EdgeKey, type ModelRequest, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
@@ -244,6 +245,11 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		const corners: Point3[] = [[0, 0, 0], [10, 0, 0], [10, 8, 0], [0, 8, 0]];
 		const axisSources: string[] = [];
 		let shown = '';
+		const route: Point3[] = [[0, 0, 0], [5, 0, 10], [9, 6, 20]];
+		const spline = resolveConstruction(route.map((point, i) => ({
+			id: i + 1, name: 'Point', mode: 'spacePoint', inputs: [{ kind: 'position', point, normal: [0, 0, 1] }], values: [0, 0, 0],
+		})), { datum: axis => datumFrame({ axis, offset: 0 }), sketch: () => undefined, face: () => undefined, axis: () => undefined, center: () => undefined })
+			.evaluate({ mode: 'fitSpline', inputs: route.map((_, i) => ({ kind: 'construction', id: i + 1 })), values: [0] })?.geometry;
 		const workspace = {
 			tool: 'select' as string, sceneSelection: [], selectedEdges: [], profileSelection: [], documents: { project: document, isOpening: false },
 			modelTools: { canOpen: () => true }, show: (text: string) => { shown = text; }, newId: () => 9, bodyName: (id: number) => `Body ${id}`,
@@ -252,6 +258,8 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 			fieldNumber: (field: { value: string }) => Number(field.value), restoreFeatureExpressions: () => {}, saveFeatureExpressions: () => {},
 			canReferenceProfileFeature: () => true, profileSteps: () => [], modelBuild: { whenPrepared: Promise.resolve(), rebuild: () => {} },
 			modelWorker: { send: (data: typeof sent[number]) => sent.push(data) }, checkpoint: () => ({}), history: { record: () => {} },
+			// A spline at 20, and another that a later operation carries.
+			sweeping: { pathSpline: (id: number) => id === 20 ? { kind: 'construction', id } : undefined, liveSpline: (id: number) => id === 20 ? spline : undefined },
 			insertFeature: (feature: Feature) => document.features.push(feature), holdToolPreview: () => {}, chooseSketch: () => {},
 			view: {
 				setSweepSelection: () => {}, setSweepPreview: () => {}, setExtrudeGizmo: () => {}, setRevolveSelection: () => {}, setRevolveGizmo: () => {}, setPathEdgesFirst: () => {},
@@ -314,6 +322,22 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		submit('surface-sweep-settings');
 		const swept = document.features.at(-1) as SurfaceSweepFeature;
 		assert.deepEqual([swept.kind, swept.sketch, swept.curves.length, swept.path, swept.endScale], ['surface_sweep', 1, 4, refs(3, rail.curves), 1]);
+
+		// A spline is a path, and not a curve to sweep.
+		workspace.tool = 'select';
+		controller.begin('surfaceSweep');
+		pick(1, low.curves[0]);
+		assert.equal(controller.pickingPath, false);
+		assert.ok(controller.pickCurve({ kind: 'construction', id: 20 }));
+		assert.deepEqual(controller.path, []);
+		control('surface-sweep-pick-path').onclick!();
+		assert.equal(controller.pickingPath, true);
+		for (const id of [20, 20, 21, 20]) controller.pickCurve({ kind: 'construction', id });
+		answer();
+		const { step: along } = sent.at(-1)!;
+		assert.ok(along.kind === 'surface_sweep' && along.path.length === 1 && along.path[0].kind === 'space' && along.path[0].segments.length === 2);
+		submit('surface-sweep-settings');
+		assert.deepEqual((document.features.at(-1) as SurfaceSweepFeature).path, [{ kind: 'construction', id: 20 }]);
 
 		controller.begin('patch');
 		control('patch-chain').checked = true as never;

@@ -253,6 +253,8 @@
                 title="Construct Axis" aria-label="Construct Axis" aria-pressed="false" disabled></button>
               <button id="point-tool" class="tool-btn" type="button" data-icon="point"
                 title="Construct Point" aria-label="Construct Point" aria-pressed="false" disabled></button>
+              <button id="curve-tool" class="tool-btn" type="button" data-icon="curve"
+                title="Construct Spline" aria-label="Construct Spline" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -945,7 +947,7 @@
               </h2>
               <div id="construction-modes" class="mircad-tool-modes" role="group" aria-label="Construction mode"></div>
               <p id="construction-hint" class="mircad-hint"></p>
-              <div class="inspector-param-row">
+              <div id="construction-inputs-row" class="inspector-param-row">
                 <span class="inspector-param-label">References</span>
                 <span class="mircad-profile-picker">
                   <span id="construction-inputs" class="mircad-profile-status empty">Select</span>
@@ -957,17 +959,65 @@
                 <span class="inspector-param-label">Tangent Chain</span>
                 <input id="construction-tangent-chain" type="checkbox" checked>
               </label>
+              <div id="spline-points" class="mircad-list-section" hidden>
+                <span class="inspector-param-label">Points</span>
+                <ol id="spline-point-list" class="mircad-ordered-list" aria-label="Points of the spline" hidden></ol>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Point Mode</span>
+                  <div id="spline-add-points" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Point Mode">
+                    <button class="mircad-seg-btn" type="button" data-value="edit" title="Edit Points — Move points, adjust tangents or insert points on the spline" aria-label="Edit Points" aria-pressed="false"><span class="mircad-icon" data-icon="splineEdit"></span></button>
+                    <button class="mircad-seg-btn active" type="button" data-value="add" title="Add Points — Click in the view to add points after the last one" aria-label="Add Points" aria-pressed="true"><span class="mircad-icon" data-icon="splineAdd"></span></button>
+                  </div>
+                </div>
+              </div>
+              <div id="spline-tangent" hidden>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label" title="The way the spline runs through the selected point">Tangent</span>
+                  <div id="spline-tangent-kind" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Tangent">
+                    <button class="mircad-seg-btn active" type="button" data-value="auto" title="Auto — The spline finds its own way" aria-label="Auto" aria-pressed="true"><span class="mircad-icon" data-icon="splineAuto"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="bound" title="Edge or Face — Follow an edge, a sketch curve or a face" aria-label="Edge or Face" aria-pressed="false"><span class="mircad-icon" data-icon="splineBound"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="free" title="Free — Set by the ends of the handle" aria-label="Free" aria-pressed="false"><span class="mircad-icon" data-icon="splineFree"></span></button>
+                  </div>
+                </div>
+                <div id="spline-tangent-target-row" class="inspector-param-row">
+                  <span class="inspector-param-label">Follows</span>
+                  <span class="mircad-profile-picker">
+                    <button id="spline-tangent-target" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="false">Select</button>
+                  </span>
+                </div>
+                <div id="spline-tangent-align-row" class="inspector-param-row">
+                  <span class="inspector-param-label">Direction</span>
+                  <div id="spline-tangent-align" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction to the face">
+                    <button class="mircad-seg-btn active" type="button" data-value="normal" title="Normal — Square to the face" aria-label="Normal" aria-pressed="true"><span class="mircad-icon" data-icon="splineNormal"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="tangent" title="Tangent — Along the face" aria-label="Tangent" aria-pressed="false"><span class="mircad-icon" data-icon="splineTangent"></span></button>
+                  </div>
+                </div>
+                <label id="spline-tangent-length-row" class="inspector-param-row" for="spline-tangent-length" title="From the point to an end of its handle">
+                  <span class="inspector-param-label">Handle Length</span>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="spline-tangent-length" class="mircad-field" type="number" step="any" min="0.001">
+                    <span>mm</span>
+                  </span>
+                </label>
+                <div id="spline-tangent-flip-row" class="inspector-param-row">
+                  <span class="inspector-param-label">Orientation</span>
+                  <div id="spline-tangent-flip" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Tangent orientation">
+                    <button class="mircad-seg-btn active" type="button" data-value="forward" title="Default — Use the original tangent direction" aria-label="Default" aria-pressed="true"><span class="mircad-icon" data-icon="splineForward"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="reverse" title="Flipped — Reverse the tangent direction" aria-label="Flipped" aria-pressed="false"><span class="mircad-icon" data-icon="splineReverse"></span></button>
+                  </div>
+                </div>
+              </div>
               <div id="construction-values"></div>
+              <div id="spline-size" hidden>
+                <div class="inspector-param-row"><span class="inspector-param-label">Length</span><output id="spline-length"></output></div>
+                <div class="inspector-param-row"><span class="inspector-param-label" title="A round pipe along the spline must be thinner than twice this">Least Bend Radius</span><output id="spline-bend"></output></div>
+              </div>
               <div class="mircad-inspector-actions">
                 <button id="construction-apply" class="btn-header primary" type="submit" disabled>OK</button>
                 <button id="construction-cancel" class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
               <p id="construction-error" class="mircad-hint" role="status" hidden></p>
             </form>
-            <div id="construction-actions" class="inspector-card mircad-inspector-actions" hidden>
-              <button id="construction-rename" class="btn-header" type="button">Rename</button>
-              <button id="construction-delete" class="btn-header" type="button">Delete</button>
-            </div>
             <form id="interference-panel" class="inspector-card" hidden>
               <h2 class="inspector-card-title">
                 <span class="mircad-icon" data-icon="interference"></span>

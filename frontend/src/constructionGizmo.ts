@@ -1,12 +1,14 @@
 import { Plane, Raycaster, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { SNAP_GRID_ATTRS } from '../../vendor/svg-sketcher/src/canvas/styles';
-import { createSvgRect } from '../../vendor/svg-sketcher/src/canvas/svg';
+import { getSplinePreviewStrokeAttrs, SNAP_GRID_ATTRS, SPLINE_CHECKMARK_CIRCLE_ATTRS, SPLINE_CHECKMARK_PATH_ATTRS, SPLINE_PREVIEW_GUIDE_ATTRS, SPLINE_PREVIEW_VERTEX_ATTRS } from '../../vendor/svg-sketcher/src/canvas/styles';
+import { createSvgCircle, createSvgLine, createSvgPath, createSvgRect } from '../../vendor/svg-sketcher/src/canvas/svg';
 import { Vec2 } from '../../vendor/svg-sketcher/src/math/vector';
 import { createAngleGizmo } from './angleGizmo';
 import { worldPerPixelAt, type ViewportCamera } from './camera';
 import { planeNormal, type ConstructionGeometry, type ConstructionHandle, type Segment } from './construction';
 import { sketchPoint, type Point3, type SketchPlane } from './modelProtocol';
+import { splinePoint, type SplinePlace } from './splineCurve';
+import type { SplineHandle } from './splineHandleGizmo';
 
 export interface ConstructionDisplay {
 	id: number;
@@ -15,6 +17,22 @@ export interface ConstructionDisplay {
 	selected: boolean;
 	reference?: boolean;
 }
+
+/** A spline that is drawn or edited in the view. */
+export interface SplineDrawing {
+	points: readonly Point3[];
+	selected?: number;
+	/** The spline with one more point at its end; absent while clicks add no points. */
+	extended?: (point: Point3) => ConstructionGeometry | undefined;
+	/** Whether a click on the first point closes it. */
+	closable: boolean;
+	/** The handle of the selected point. */
+	handle?: SplineHandle;
+}
+
+/** From the last point to the middle of the checkmark that finishes a spline, as in a sketch. */
+const finishOffset = new Vector2(20, -12);
+const finishRadius = 11;
 
 function svgElement<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string> = {}): SVGElementTagNameMap[K] {
 	const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -31,6 +49,16 @@ function samePoint(a: Point3, b: Point3): boolean {
 	return dx * dx + dy * dy + dz * dz < 1e-12;
 }
 
+/** How far along the segment, from 0 to 1, it is nearest to the point. */
+function nearestOnSegment(point: Vector2, a: Vector2, b: Vector2): number {
+	const ab = b.clone().sub(a);
+	return ab.lengthSq() ? Math.min(1, Math.max(0, point.clone().sub(a).dot(ab) / ab.lengthSq())) : 0;
+}
+
+function segmentDistance(point: Vector2, a: Vector2, b: Vector2): number {
+	return point.distanceTo(a.clone().lerp(b, nearestOnSegment(point, a, b)));
+}
+
 function planeCorners(plane: SketchPlane, size: number): Point3[] {
 	return [sketchPoint(plane, [-size, -size]), sketchPoint(plane, [size, -size]),
 		sketchPoint(plane, [size, size]), sketchPoint(plane, [-size, size])];
@@ -40,9 +68,11 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 	const svg = svgElement('svg', { class: 'mircad-construction-gizmo', 'aria-hidden': 'true' });
 	const geometryLayer = svgElement('g');
 	const markerLayer = svgElement('g');
+	/** Apart from the rest, as it has the colors of the sketcher. */
+	const splineLayer = svgElement('svg', { class: 'mircad-spline-drawing', 'aria-hidden': 'true' });
 	const dialLayer = svgElement('svg', { class: 'mircad-revolve-gizmo', 'aria-hidden': 'true' });
 	svg.append(geometryLayer, markerLayer);
-	host.append(svg, dialLayer);
+	host.append(svg, splineLayer, dialLayer);
 	let items: readonly ConstructionDisplay[] = [];
 	let preview: ConstructionGeometry | undefined;
 	let handle: ConstructionHandle | undefined;
@@ -50,6 +80,10 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 	let selectedPoints: readonly Point3[] = [];
 	let hover: Point3 | undefined;
 	let gridSnap = false;
+	let spline: SplineDrawing | undefined;
+	/** The spline up to the pointer, and the pointer's place. */
+	let splineTip: { point: Point3; geometry?: ConstructionGeometry } | undefined;
+	let hoveredFitPoint: number | undefined;
 	let extent = 1;
 	let hoveredId: number | undefined;
 	let externalHoveredId: number | undefined;
@@ -89,8 +123,47 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		return [center.clone().addScaledVector(direction, -size).toArray(), center.addScaledVector(direction, size).toArray()];
 	}
 
+	/** The parts of a line through points that are on screen. */
+	function screenLines(points: readonly Point3[]): Vector2[][] {
+		const lines: Vector2[][] = [[]];
+		for (const point of points) {
+			const dot = toScreen(point);
+			if (dot) lines[lines.length - 1].push(dot);
+			else if (lines[lines.length - 1].length) lines.push([]);
+		}
+		return lines.filter(line => line.length > 1);
+	}
+
+	const curveLines = ({ path }: Extract<ConstructionGeometry, { kind: 'curve' }>) => screenLines(path.outline().map(({ point }) => point));
+
+	/** Where the checkmark that finishes the spline is, once there is a spline to finish. */
+	function finishMark(): Vector2 | undefined {
+		if (!spline?.extended || !preview) return;
+		return toScreen(spline.points[spline.points.length - 1])?.add(finishOffset);
+	}
+
+	/** Draws the spline in the look that the sketcher gives one while it is drawn. */
+	function addSpline({ points, selected }: SplineDrawing): void {
+		const shown = splineTip?.geometry ?? preview;
+		if (shown?.kind === 'curve') for (const line of curveLines(shown)) {
+			createSvgPath(`M ${line.map(({ x, y }) => `${x} ${y}`).join(' L ')}`, getSplinePreviewStrokeAttrs(), splineLayer);
+		}
+		const last = points.length ? toScreen(points[points.length - 1]) : undefined;
+		const tip = splineTip && toScreen(splineTip.point);
+		if (last && tip) createSvgLine(last, tip, SPLINE_PREVIEW_GUIDE_ATTRS, splineLayer);
+		for (const [index, point] of points.entries()) {
+			const dot = toScreen(point);
+			if (!dot) continue;
+			createSvgCircle(dot, index === hoveredFitPoint ? 6 : index === selected ? 4.5 : 3, SPLINE_PREVIEW_VERTEX_ATTRS, splineLayer);
+		}
+		const mark = finishMark();
+		if (!mark) return;
+		createSvgCircle(mark, finishRadius, SPLINE_CHECKMARK_CIRCLE_ATTRS, splineLayer);
+		createSvgPath(`M ${mark.x - 4} ${mark.y} L ${mark.x - 1} ${mark.y + 3.5} L ${mark.x + 4.5} ${mark.y - 3.5}`, SPLINE_CHECKMARK_PATH_ATTRS, splineLayer);
+	}
+
 	function addGeometry(geometry: ConstructionGeometry, active: boolean, name?: string, reference = false): void {
-		const group = svgElement('g', { class: `construction-geometry${active ? ' active' : ''}${reference ? ' construction-reference' : ''}` });
+		const group = svgElement('g', { class: `construction-geometry${geometry.kind === 'curve' ? ' construction-curve' : ''}${active ? ' active' : ''}${reference ? ' construction-reference' : ''}` });
 		if (geometry.kind === 'plane') {
 			const corners = planeCorners(geometry.plane, planeSize(geometry.plane)).map(toScreen);
 			if (corners.every(point => point !== undefined)) {
@@ -99,12 +172,15 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		} else if (geometry.kind === 'axis') {
 			const [a, b] = axisEndpoints(geometry.points).map(toScreen);
 			if (a && b) group.append(svgElement('polyline', { points: [a, b].map(pointText).join(' ') }));
+		} else if (geometry.kind === 'curve') {
+			for (const line of curveLines(geometry)) group.append(svgElement('polyline', { points: line.map(pointText).join(' ') }));
 		} else {
 			const dot = toScreen(geometry.point);
 			if (dot) group.append(svgElement('circle', { cx: String(dot.x), cy: String(dot.y), r: active ? '5' : '4' }));
 		}
 		if (name && active) {
-			const point = toScreen(geometry.kind === 'plane' ? geometry.plane.origin : geometry.kind === 'axis' ? geometry.points[0] : geometry.point);
+			const point = toScreen(geometry.kind === 'plane' ? geometry.plane.origin : geometry.kind === 'axis' ? geometry.points[0]
+				: geometry.kind === 'curve' ? geometry.path.outline()[0].point : geometry.point);
 			if (point) {
 				const label = svgElement('text', { x: String(point.x + 9), y: String(point.y - 9) });
 				label.textContent = name;
@@ -127,7 +203,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 
 	function sync(size: () => number): void {
 		if (host.clientHeight < 1) return;
-		if (!items.length && !externalGhost && !preview && !markers.length && !selectedPoints.length && !hover && !geometryLayer.hasChildNodes()
+		if (!items.length && !externalGhost && !preview && !markers.length && !selectedPoints.length && !hover && !spline && !splineLayer.hasChildNodes() && !geometryLayer.hasChildNodes()
 			&& !markerLayer.hasChildNodes()) return;
 		getCamera().updateMatrixWorld();
 		extent = size();
@@ -138,8 +214,10 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			addGeometry(item.geometry, item.selected || item.id === hoveredId || item.id === externalHoveredId || Boolean(item.reference), item.name, item.reference);
 		}
 		if (externalGhost && !ghostDrawn) addGeometry(externalGhost.geometry, true, externalGhost.name, false);
-		if (preview) addGeometry(preview, true);
+		if (preview && !spline) addGeometry(preview, true);
 		markerLayer.replaceChildren();
+		splineLayer.replaceChildren();
+		if (spline) addSpline(spline);
 		const drawn: Point3[] = [];
 		const addDot = (point: Point3, r: string, cls: string) => {
 			if ((hover && samePoint(point, hover)) || drawn.some(existing => samePoint(existing, point))) return;
@@ -188,9 +266,9 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			} else if (geometry.kind === 'axis') {
 				const [a, b] = axisEndpoints(geometry.points).map(toScreen);
 				if (!a || !b) continue;
-				const ab = b.sub(a);
-				const t = ab.lengthSq() ? Math.min(1, Math.max(0, cursor.clone().sub(a).dot(ab) / ab.lengthSq())) : 0;
-				distance = cursor.distanceTo(a.addScaledVector(ab, t));
+				distance = segmentDistance(cursor, a, b);
+			} else if (geometry.kind === 'curve') {
+				distance = Math.min(...curveLines(geometry).flatMap(line => line.slice(1).map((end, i) => segmentDistance(cursor, line[i], end))), Infinity);
 			} else {
 				const p = toScreen(geometry.point);
 				if (!p) continue;
@@ -204,18 +282,71 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		return id;
 	}
 
+	function cursorAt(x: number, y: number): Vector2 {
+		const rect = host.getBoundingClientRect();
+		return new Vector2(x - rect.left, y - rect.top);
+	}
+
+	/** Which point of the drawn spline is under the pointer. */
+	function pickFitPoint(x: number, y: number, radius: number): number | undefined {
+		const cursor = cursorAt(x, y);
+		let nearest = radius, index: number | undefined;
+		for (const [at, point] of (spline?.points ?? []).entries()) {
+			const distance = toScreen(point)?.distanceTo(cursor);
+			if (distance === undefined || distance >= nearest) continue;
+			nearest = distance;
+			index = at;
+		}
+		return index;
+	}
+
+	/** The place on the drawn spline that is under the pointer. */
+	function pickSplineCurve(x: number, y: number, radius: number): SplinePlace | undefined {
+		if (preview?.kind !== 'curve') return;
+		const cursor = cursorAt(x, y);
+		const { curve } = preview;
+		const steps = 32;
+		let nearest = radius, place: SplinePlace | undefined;
+		for (const segment of curve.keys()) {
+			let from = toScreen(splinePoint(curve, segment, 0));
+			for (let i = 1; i <= steps; i++) {
+				const to = toScreen(splinePoint(curve, segment, i / steps));
+				const distance = from && to ? segmentDistance(cursor, from, to) : Infinity;
+				if (distance < nearest) {
+					nearest = distance;
+					place = { segment, point: splinePoint(curve, segment, (i - 1 + nearestOnSegment(cursor, from!, to!)) / steps) };
+				}
+				from = to;
+			}
+		}
+		return place;
+	}
+
 	return {
-		sync, pick, toScreen,
+		sync, pick, toScreen, pickFitPoint, pickSplineCurve,
+		/** Whether the pointer is over the checkmark that finishes the spline. */
+		overFinish: (x: number, y: number): boolean => (finishMark()?.distanceTo(cursorAt(x, y)) ?? Infinity) <= finishRadius + 1,
+		setSpline: (next: SplineDrawing | undefined) => {
+			spline = next;
+			splineTip = undefined;
+			hoveredFitPoint = undefined;
+		},
+		/** Runs the drawn spline up to the pointer. */
+		setSplineTip: (point: Point3 | undefined) => {
+			splineTip = point && spline?.extended ? { point, geometry: spline.extended(point) } : undefined;
+		},
+		setHoveredFitPoint: (index: number | undefined) => { hoveredFitPoint = index; },
 		fitPoints: (selected: boolean): Point3[] => items.flatMap(({ geometry, selected: active }): Point3[] => {
 			if (selected && !active) return [];
 			if (geometry.kind === 'plane') return planeCorners(geometry.plane, planeSize(geometry.plane));
 			if (geometry.kind === 'axis') return [...axisEndpoints(geometry.points)];
+			if (geometry.kind === 'curve') return geometry.path.outline().map(({ point }) => point);
 			const point = new Vector3(...geometry.point);
 			const padding = Math.max(extent * 0.04, 1);
 			return [point.clone().addScalar(-padding).toArray(), point.addScalar(padding).toArray()];
 		}),
 		setVisible: (visible: boolean) => {
-			svg.style.display = visible ? '' : 'none';
+			svg.style.display = splineLayer.style.display = visible ? '' : 'none';
 			if (!visible) dial.update(undefined);
 		},
 		setItems: (next: readonly ConstructionDisplay[]) => { items = next; },

@@ -1,19 +1,23 @@
-import { constructionModes, pathExtent, type ConstructionInput, type ConstructionMode } from '../construction';
+import { constructionModes, pathExtent, type ConstructionDefinition, type ConstructionInput, type ConstructionMode } from '../construction';
 import { meshPlaneForms } from './meshPlaces';
 import { axisForms, planeForms, pointForms, type Places } from './places';
 import type { PartOperation } from './protocol';
 import { isFields, onlyFields, type Fields, type References } from './references';
+import { splineMaker } from './splineInputs';
 
-type Definition = { inputs: ConstructionInput[]; values: number[] };
+export type MadeConstruction = Omit<ConstructionDefinition, 'mode'>;
 
-/** A plane, an axis or a point as an agent makes it. */
-interface ConstructionMaker {
+/** A plane, an axis, a point or a spline as an agent makes it. */
+export interface ConstructionMaker {
 	summary: string;
 	fields: Record<string, string>;
 	needed: string[];
+	/** A field that is given instead of those that are needed. */
+	instead?: string;
 	/** What to give, on the box of {@link constructionExample}. */
 	example: Fields;
-	read(input: Fields, refs: References): Promise<Definition>;
+	/** `now` is the item that is edited, as it is before. */
+	read(input: Fields, refs: References, now?: ConstructionDefinition): Promise<MadeConstruction>;
 }
 
 const points = `each point is ${pointForms}`;
@@ -99,15 +103,16 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 	},
 	planeAlongPath: {
 		summary: 'Square to a path, at a place along it.', fields: {
-			path: 'Curves that follow one another: { "sketch": id, "curves": [names] }, or edges by a ref or a filter; or an axis: X, Y, Z, { "construction": id } or one of a mesh.',
+			path: 'Curves that follow one another: { "sketch": id, "curves": [names] }, or edges by a ref or a filter; { "construction": id } for a spline or an axis; or X, Y, Z or an axis of a mesh.',
 			fraction: 'Where: from 0 at its start to 1 at its end.', distance: 'Or how far from its start.', to: `Or level with a point: ${pointForms}`, offset: 'Moves it on along the path, with to.',
 		}, needed: ['path'], example: { path: { near: [0, -20, 10] }, fraction: 0.25 },
 		read: async (input, refs) => {
 			const { places } = refs;
 			const { path, to } = input;
-			const single = typeof path === 'string' || (isFields(path) && (path.construction !== undefined || path.reference !== undefined));
+			const single = typeof path === 'string' || (isFields(path) && (path.reference !== undefined || (path.construction !== undefined && !places.isSpline(path.construction))));
 			const curves = single ? [await places.axis(path, 'path')]
-				: (await refs.path(path)).map((ref): ConstructionInput => ref.kind === 'sketch' ? { kind: 'sketchLine', id: ref.sketch, line: ref.curve } : ref);
+				: (await refs.path(path)).map((ref): ConstructionInput => ref.kind === 'sketch' ? { kind: 'sketchLine', id: ref.sketch, line: ref.curve }
+					: ref.kind === 'construction' ? { ...ref, curve: true } : ref);
 			const given = ['fraction', 'distance', 'to'].filter(key => input[key] !== undefined);
 			if (given.length > 1) throw new Error(`Give one of ${given.join(' and ')}.`);
 			const extent = to !== undefined ? pathExtent.toObject : input.distance !== undefined ? pathExtent.absolute : pathExtent.proportional;
@@ -156,18 +161,19 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 		summary: 'A point on the model, moved off its face.', fields: { point: pointForms, offset: 'Along the normal of the face.' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: 5 },
 		read: async (input, { places }) => ({ inputs: [await places.point(input.point, 'point')], values: [number(input, 'offset')] }),
 	},
+	fitSpline: splineMaker,
 };
 
 export const constructionModeNames = Object.keys(constructionInputs) as ConstructionMode[];
 
 /** The definition that an agent gives, as the part keeps it. */
-export async function readConstructionInput({ mode, ...input }: Fields, refs: References): Promise<Definition & { mode: ConstructionMode }> {
+export async function readConstructionInput({ mode, ...input }: Fields, refs: References, now?: ConstructionDefinition): Promise<ConstructionDefinition> {
 	if (typeof mode !== 'string' || !Object.hasOwn(constructionInputs, mode)) throw new Error(`mode is one of: ${constructionModeNames.join(', ')}.`);
-	const { fields, needed, read } = constructionInputs[mode as ConstructionMode];
+	const { fields, needed, instead, read } = constructionInputs[mode as ConstructionMode];
 	onlyFields(input, Object.keys(fields), mode);
-	const missing = needed.filter(key => input[key] === undefined);
+	const missing = instead && input[instead] !== undefined ? [] : needed.filter(key => input[key] === undefined);
 	if (missing.length) throw new Error(`${mode} needs ${missing.join(' and ')}.`);
-	return { mode: mode as ConstructionMode, ...await read(input, refs) };
+	return { mode: mode as ConstructionMode, ...await read(input, refs, now) };
 }
 
 const block: PartOperation[] = [
@@ -175,12 +181,15 @@ const block: PartOperation[] = [
 	{ op: 'add_feature', kind: 'primitive', shape: { type: 'cylinder', diameter: 16, height: 20 }, at: [0, 0, 10], operation: 'join' },
 ];
 
-/** One of every mode, on a box with a cylinder on it. */
-export const constructionExample = (): PartOperation[] => [...block, ...constructionModeNames.map((mode): PartOperation => ({ op: 'add_construction', mode, ...constructionInputs[mode].example }))];
+/** One of every mode, on a box with a cylinder on it, and a cable along the spline. */
+export const constructionExample = (): PartOperation[] => [
+	...block, ...constructionModeNames.map((mode): PartOperation => ({ op: 'add_construction', ...(mode === 'fitSpline' ? { as: 'route' } : {}), mode, ...constructionInputs[mode].example })),
+	{ op: 'add_feature', kind: 'pipe', path: { construction: '$route' }, diameter: 4 },
+];
 
 export const constructionGuide = {
-	summary: 'Planes, axes and points that other operations refer to: { "op": "add_construction", "as", "name", "mode", and the fields of the mode }. edit_construction with id, a mode and its fields gives an item another definition.',
-	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A sketch keeps the plane as it was when it was drawn.',
+	summary: 'Planes, axes, points and splines that other operations refer to: { "op": "add_construction", "as", "name", "mode", and the fields of the mode }. edit_construction with id, a mode and its fields gives an item another definition.',
+	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A spline is a path in space for pipe, sweep, surface_sweep, path_pattern and planeAlongPath: "path": { "construction": "$name" }. A sketch keeps the plane as it was when it was drawn.',
 	numbers: 'Offsets and angles are plain numbers, without expressions.',
 	modes: Object.fromEntries(constructionModeNames.map(mode => {
 		const { summary, fields, needed } = constructionInputs[mode];

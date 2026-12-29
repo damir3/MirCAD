@@ -1053,7 +1053,9 @@ export type SweepOrientation = 'parallel' | 'perpendicular';
 
 export type SweepPathStep =
 	| { kind: 'sketch'; support: FaceKey | null; plane?: ProfilePlane; segments: Segment[] }
-	| { kind: 'edge'; body: number; edge: EdgeKey };
+	| { kind: 'edge'; body: number; edge: EdgeKey }
+	/** A spline in space: cubic Bezier segments end to end, each by its four control points. */
+	| { kind: 'space'; segments: [Point3, Point3, Point3, Point3][] };
 
 export type SweepStep = ProfileInputs & {
 	kind: 'sweep';

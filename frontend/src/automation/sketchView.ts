@@ -74,6 +74,12 @@ export function sketchPointId(snapshot: unknown, ref: string): string | undefine
 	return typeof found === 'string' ? found : undefined;
 }
 
+/** Where a point of the sketch is. */
+export function sketchPointPlace(snapshot: unknown, id: string): Coordinates | undefined {
+	const point = primitives(snapshot, 'points').find(entry => entry.id === id);
+	return point && [Number(point.x), Number(point.y)];
+}
+
 const drawn = (type: unknown) => type !== 'spline_handle';
 /** What holds a curve together is part of the curve. */
 const ownConstraints = new Set(['arc_endpoints', 'ellipse_axis', 'elliptical_arc_endpoints', 'drag_point']);

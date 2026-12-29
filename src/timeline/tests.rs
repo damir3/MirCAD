@@ -23,6 +23,7 @@ mod sheet_edits;
 mod sheet_metal;
 mod sheets;
 mod shell;
+mod space_path;
 mod split_body;
 mod surface;
 mod surface_create;

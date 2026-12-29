@@ -1,20 +1,20 @@
 import { Matrix4, Vector3 } from 'three';
 import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
-import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
-import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { applyPointMatrix, constructionGeometryCenter, copiedGeometry, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
+import { copiesConstruction, initialPatternSelection, patternObjectControl, splineCopyRefusal, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
 import {
 	bodyOwner, computePathPatternInstances, evaluateSampledPath, reverseSampledPath,
-	sameEdgePick, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance,
+	validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance,
 	validPathStartFraction,
 	type BodyPick, type ModelResult, type Operation,
 	type PathOrientation, type PathPatternObject,
 	type PathPatternStep, type PathStartType, type PatternDirection, type Point3,
 	type SampledPath,
 } from './modelProtocol';
-import type { Feature, PathPatternFeature, SweepPathRef } from './project';
+import { samePathItem, type Feature, type PathPatternFeature, type SweepPathRef } from './project';
 import { operationColor, VIEWPORT_STYLES } from './styles';
 import type { TransformGizmoState } from './transformGizmo';
 import type { PatternCheckboxItem, SweepPathPick } from './viewport';
@@ -106,11 +106,6 @@ function segmentsConnected(segments: readonly [Point3, Point3][]): boolean {
 		}
 	}
 	return visited.size === segments.length;
-}
-
-function samePathRef(a: SweepPathRef, b: SweepPathRef): boolean {
-	if (a.kind === 'sketch') return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
-	return b.kind === 'edge' && sameEdgePick(a, b);
 }
 
 export class PathPatternController {
@@ -317,6 +312,9 @@ export class PathPatternController {
 				initialPath.push({ kind: 'sketch', sketch: sketchId, curve: this.workspace.selectedSketchLine });
 			} else if (this.workspace.selectedEdges.length) {
 				for (const edge of this.workspace.selectedEdges) initialPath.push({ kind: 'edge', ...edge });
+			} else {
+				const spline = this.workspace.sweeping.pathSpline(this.workspace.selectedConstructionId);
+				if (spline) initialPath.push(spline);
 			}
 		}
 
@@ -406,19 +404,18 @@ export class PathPatternController {
 
 	pickConstruction(id: number): void {
 		const edit = this.pathEdit;
-		if (!edit || edit.pickSlot !== 'objects' || edit.object !== 'construction' || !this.workspace.constructionEntry(id)) return;
-		edit.constructionIds = edit.constructionIds.includes(id)
-			? edit.constructionIds.filter(entry => entry !== id)
-			: [...edit.constructionIds, id];
+		const item = this.workspace.constructionEntry(id);
+		if (!edit || edit.pickSlot !== 'objects' || edit.object !== 'construction' || !item) return;
+		if (!copiesConstruction(item)) return this.workspace.show(splineCopyRefusal);
+		edit.constructionIds = toggleId(edit.constructionIds, id);
 		this.workspace.updateInspector(false);
 	}
 
 	private pathItemEndpoints(item: SweepPathRef, tangentChain: boolean): [Point3, Point3][] {
-		if (item.kind === 'sketch') {
-			const { curves } = this.workspace.sweeping.liveSweepPath([item], tangentChain);
-			return curves
-				.filter(curve => curve.points3D.length >= 2)
-				.map(curve => [curve.points3D[0], curve.points3D[curve.points3D.length - 1]]);
+		if (item.kind !== 'edge') {
+			return this.workspace.sweeping.liveSweepPath([item], tangentChain).polylines
+				.filter(points => points.length >= 2)
+				.map(points => [points[0], points[points.length - 1]]);
 		}
 		const endpoints = this.workspace.view?.edgeEndpoints({ body: item.body, edge: item.edge });
 		return endpoints ? [endpoints] : [];
@@ -426,11 +423,8 @@ export class PathPatternController {
 
 	private currentPathSegments(path: readonly SweepPathRef[], tangentChain: boolean): [Point3, Point3][] {
 		const segments: [Point3, Point3][] = [];
-		const { curves } = this.workspace.sweeping.liveSweepPath(path, tangentChain);
-		for (const curve of curves) {
-			if (curve.points3D.length >= 2) {
-				segments.push([curve.points3D[0], curve.points3D[curve.points3D.length - 1]]);
-			}
+		for (const points of this.workspace.sweeping.liveSweepPath(path, tangentChain).polylines) {
+			if (points.length >= 2) segments.push([points[0], points[points.length - 1]]);
 		}
 		for (const entry of path) {
 			if (entry.kind !== 'edge') continue;
@@ -438,6 +432,10 @@ export class PathPatternController {
 			if (endpoints) segments.push(endpoints);
 		}
 		return segments;
+	}
+
+	get pickingPath(): boolean {
+		return this.workspace.tool === 'pathPattern' && this.pathEdit?.pickSlot === 'path';
 	}
 
 	pickPath(target: SweepPathPick): void {
@@ -452,6 +450,10 @@ export class PathPatternController {
 				return;
 			}
 			item = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
+		} else if (target.kind === 'construction') {
+			const spline = this.workspace.sweeping.pathSpline(target.id);
+			if (!spline) return;
+			item = spline;
 		} else {
 			if (!this.workspace.canReferenceProfileFeature(bodyOwner(target.body))) {
 				this.workspace.show('Choose an edge from an earlier body.', true);
@@ -460,7 +462,7 @@ export class PathPatternController {
 			item = target;
 		}
 		const tangentChain = this.tangentChainInput.checked;
-		const existing = edit.path.findIndex(entry => samePathRef(entry, item));
+		const existing = edit.path.findIndex(entry => samePathItem(entry, item));
 		if (existing >= 0) {
 			const remaining = edit.path.filter((_, idx) => idx !== existing);
 			if (remaining.length > 1) {
@@ -542,8 +544,8 @@ export class PathPatternController {
 		} else {
 			const resolver = this.workspace.constructionResolver();
 			for (const id of edit.constructionIds) {
-				const resolved = resolver.item(id);
-				if (resolved) centers.push(constructionGeometryCenter(resolved.geometry));
+				const geometry = copiedGeometry(resolver.item(id));
+				if (geometry) centers.push(constructionGeometryCenter(geometry));
 			}
 		}
 		if (!centers.length) return undefined;
@@ -677,7 +679,7 @@ export class PathPatternController {
 		this.workspace.view?.setPatternFaces(resolvedFaces);
 
 		const tangentChain = this.tangentChainInput.checked;
-		const { curves: resolvedSketchCurves, edgePicks, pathSteps } = this.workspace.sweeping.liveSweepPath(edit.path, tangentChain);
+		const { curves: resolvedSketchCurves, splines, polylines, edgePicks, pathSteps } = this.workspace.sweeping.liveSweepPath(edit.path, tangentChain);
 
 		// Query body edge tangent chain for viewport highlight.
 		const steps = this.workspace.modelBuild.builtSteps;
@@ -689,10 +691,9 @@ export class PathPatternController {
 			if (chainKey) this.workspace.modelWorker.send({ type: 'edge-chain', request, steps, edges: edgePicks });
 		}
 
-		const sketchPolylines = resolvedSketchCurves.map(curve => curve.points3D);
 		const activeEdgeChain = tangentChain ? this.edgeChain : [];
-		this.pathSelectionActive = sketchPolylines.length > 0 || edgePicks.length > 0;
-		this.workspace.view?.setSweepSelection([], [], sketchPolylines, edgePicks, activeEdgeChain);
+		this.pathSelectionActive = polylines.length > 0 || edgePicks.length > 0;
+		this.workspace.view?.setSweepSelection([], [], polylines, edgePicks, activeEdgeChain);
 
 		const missingObject = ready && (
 			(isBodies && edit.bodies.some(id => !availableBodies.has(id)))
@@ -729,6 +730,7 @@ export class PathPatternController {
 		// Restrict viewport path picking to curves/edges connected to the current path (or already selected for deselection).
 		if (edit.path.length > 0) {
 			const selectedCurves = resolvedSketchCurves.map(c => ({ sketchId: c.sketchId, curveId: c.curveId }));
+			const selectedSplines = splines.map(({ id }) => id);
 			if (this.sampledPath) {
 				this.workspace.view?.setPathPickFilter({
 					openEndpoints: this.sampledPath.closed
@@ -736,6 +738,7 @@ export class PathPatternController {
 						: [this.sampledPath.points[0], this.sampledPath.points[this.sampledPath.points.length - 1]],
 					selectedEdges: edgePicks,
 					selectedCurves,
+					selectedSplines,
 					closed: this.sampledPath.closed,
 				});
 			} else {
@@ -744,6 +747,7 @@ export class PathPatternController {
 					openEndpoints: fallback.open,
 					selectedEdges: edgePicks,
 					selectedCurves,
+					selectedSplines,
 					closed: fallback.closed,
 				});
 			}
@@ -888,12 +892,12 @@ export class PathPatternController {
 				for (const matrix of matrices) {
 					for (const id of edit.constructionIds) {
 						const item = this.workspace.constructionEntry(id);
-						const resolved = item && resolver.item(item.id);
-						if (!item || !resolved) continue;
+						const geometry = item && copiedGeometry(resolver.item(item.id));
+						if (!item || !geometry) continue;
 						nextPreview.push({
 							id: tempId--,
 							name: item.name,
-							geometry: transformConstructionGeometry(resolved.geometry, matrix),
+							geometry: transformConstructionGeometry(geometry, matrix),
 							selected: false,
 							reference: false,
 						});
@@ -983,7 +987,7 @@ export class PathPatternController {
 		this.pickObjectsBtn.setAttribute('aria-pressed', String(edit.pickSlot === 'objects'));
 		this.clearObjectsBtn.hidden = objectCount === 0;
 
-		const pathCount = resolvedSketchCurves.length + edgePicks.length
+		const pathCount = polylines.length + edgePicks.length
 			+ (tangentChain ? this.edgeChain.reduce((sum, entry) => sum + entry.indices.length, 0) : 0);
 		this.pickPathBtn.textContent = pathCount ? `${pathCount} selected` : 'Select path';
 		this.pickPathBtn.classList.toggle('empty', pathCount === 0);
@@ -1009,7 +1013,7 @@ export class PathPatternController {
 
 		if (error) this.workspace.show(error, true);
 		else if (ready && edit.pickSlot === 'path' && !edit.path.length) {
-			this.workspace.show('Select a sketch curve or body edge for the path.');
+			this.workspace.show('Select a sketch curve, a body edge or a spline for the path.');
 		} else if (ready && !hasObjects) {
 			this.workspace.show(isBodies ? 'Select bodies to pattern in the viewport or tree.'
 				: isFaces ? 'Select faces to pattern in the 3D viewport.'
@@ -1059,8 +1063,8 @@ export class PathPatternController {
 			const resolver = this.workspace.constructionResolver();
 			const sources = edit.constructionIds.flatMap(id => {
 				const item = this.workspace.constructionEntry(id);
-				const resolved = item && resolver.item(item.id);
-				return item && resolved ? [{ item, geometry: resolved.geometry }] : [];
+				const geometry = item && copiedGeometry(resolver.item(item.id));
+				return item && geometry ? [{ item, geometry }] : [];
 			});
 			if (!sources.length) return;
 			const before = this.workspace.checkpoint();

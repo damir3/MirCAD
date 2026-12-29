@@ -6,12 +6,13 @@ import type { RegionRef } from './project';
 import { planeFromNormal } from './planes';
 import { isMeshInput, placedAxis, placedMeshPoint, placedRound, type MeshAxisInput, type MeshPlaneInput, type MeshPointInput } from './meshInputs';
 import { placedDirection, placedPoint, type MeshPlacement } from './meshReference';
+import { heldReach, naturalHandles, splineCurve, splinePointGap, type HandleReach, type NaturalHandle } from './splineCurve';
 
 export { planeFromNormal };
-export type ConstructionKind = 'plane' | 'axis' | 'point';
+export type ConstructionKind = 'plane' | 'axis' | 'point' | 'curve';
 export type ConstructionMode = keyof typeof constructionModes;
 export type ConstructionPickMode = 'plane' | 'axis' | 'edge' | 'surfaceAxis' | 'constructPoint' | 'snapPoint' | 'point' | 'face' | 'scenePoint'
-	| 'tangentFace' | 'perpendicularBase' | 'perpendicularReference' | 'path' | 'pathNext';
+	| 'tangentFace' | 'perpendicularBase' | 'perpendicularReference' | 'path' | 'pathNext' | 'splinePoint';
 export type Segment = readonly [Point3, Point3];
 
 /** A number, or with `options` the index of the chosen one. */
@@ -43,6 +44,7 @@ const pathFields = (['Proportion', 'Distance', 'Offset'] as const).map((label, i
 	label, value: 0, unit: index ? 'mm' as const : '' as const, shown: (values: readonly number[]) => values[0] === index,
 }));
 const maxPathCurves = 256;
+const maxSplinePoints = 256;
 
 const offset = { label: 'Offset', value: 0, unit: 'mm' } as const;
 const pointHint = 'Snap to a point, click a surface or sketch, or click empty space to place a point on the XY plane.';
@@ -56,7 +58,7 @@ export const constructionModes = {
 		fields: [{ label: 'Angle', value: 0, unit: '°' }, offset] },
 	perpendicularPlane: { kind: 'plane', label: 'Perpendicular Plane', hint: 'Select a plane, sketch or planar, cylindrical, conical or toroidal face where the plane should stand.', pick: 'perpendicularBase', count: 2, minCount: 1,
 		fields: [{ label: 'Direction', value: 0, unit: '', options: ['U', 'V'], buttons: true }, { label: 'Distance', value: 0, unit: 'mm' }] },
-	planeAlongPath: { kind: 'plane', label: 'Plane Along Path', hint: 'Select connected edges or sketch curves, or an axis.', pick: 'path', count: maxPathCurves + 1, minCount: 1,
+	planeAlongPath: { kind: 'plane', label: 'Plane Along Path', hint: 'Select connected edges, sketch curves or splines, or an axis.', pick: 'path', count: maxPathCurves + 1, minCount: 1,
 		fields: [{ label: 'Extent', value: pathExtent.proportional, unit: '', options: ['Proportional', 'Absolute', 'To Object'] }, ...pathFields] },
 	surfaceAxis: { kind: 'axis', label: 'Through Cylinder/Cone/Torus', hint: 'Select a cylindrical, conical or toroidal face.', pick: 'surfaceAxis', count: 1, fields: [] },
 	perpendicularFace: { kind: 'axis', label: 'Perpendicular to Face', hint: 'Select a planar face to set the axis direction.', pick: 'face', count: 2, minCount: 1, fields: [] },
@@ -65,6 +67,8 @@ export const constructionModes = {
 	edgeAxis: { kind: 'axis', label: 'Through Edge', hint: 'Select a straight body edge.', pick: 'edge', count: 1, fields: [] },
 	spacePoint: { kind: 'point', label: 'Point in Space', hint: pointHint, pick: 'constructPoint', count: 1, fields: ['X', 'Y', 'Z'].map(axis => ({ label: `${axis} offset`, value: 0, unit: 'mm' as const })) },
 	vertexPoint: { kind: 'point', label: 'Point at Vertex', hint: pointHint, pick: 'constructPoint', count: 1, fields: [offset] },
+	fitSpline: { kind: 'curve', label: 'Fit Point Spline', hint: 'Click to place the points of the spline, or select construction points and points of the model.', pick: 'splinePoint', count: maxSplinePoints, minCount: 2,
+		fields: [{ label: 'Ends', value: 0, unit: '', options: ['Open', 'Closed'], buttons: true }] },
 } satisfies Record<string, Mode>;
 
 function constructionModeSpec(mode: ConstructionMode): Mode {
@@ -99,23 +103,28 @@ export function picksConstruction(pick: ConstructionPickMode, kind: Construction
 	switch (pick) {
 		case 'scenePoint':
 		case 'constructPoint':
-		case 'pathNext': return kind === 'point';
+		case 'splinePoint': return kind === 'point';
+		case 'pathNext': return kind === 'point' || kind === 'curve';
 		case 'perpendicularBase': return kind === 'plane';
 		case 'perpendicularReference': return kind === 'plane' || kind === 'point';
-		case 'path': return kind === 'axis';
+		case 'path': return kind === 'axis' || kind === 'curve';
 		default: return pick === kind;
 	}
 }
 
 /** Plane Along Path's curves, and the point after them that it passes through. */
 export function pathInputs(inputs: readonly ConstructionInput[]): { curves: ConstructionInput[]; reference?: ConstructionInput } {
-	const count = inputs.findIndex((input, index) => index > 0 && input.kind !== 'edge' && input.kind !== 'sketchLine');
+	const count = inputs.findIndex((input, index) => index > 0 && !isPathCurve(input));
 	return count < 0 ? { curves: [...inputs] } : { curves: inputs.slice(0, count), reference: inputs[count] };
 }
 
-export const isAxisPath = (input: ConstructionInput | undefined) => input?.kind === 'global' || input?.kind === 'construction' || input?.kind === 'meshAxis';
+export const isAxisPath = (input: ConstructionInput | undefined) => input?.kind === 'global' || (input?.kind === 'construction' && !input.curve) || input?.kind === 'meshAxis';
 
-type ConstructionRef = { kind: 'construction'; id: number };
+/** `curve` marks a spline that a path goes along, as an axis or a point can stand in the same place. */
+type ConstructionRef = { kind: 'construction'; id: number; curve?: true };
+
+const isPathCurve = (input: ConstructionInput) => input.kind === 'edge' || input.kind === 'sketchLine' || isSpline(input);
+const isSpline = (input: ConstructionInput): input is ConstructionRef => input.kind === 'construction' && Boolean(input.curve);
 export type PlaneInput = ConstructionRef | { kind: 'datum'; axis: DatumAxis }
 	| { kind: 'sketch'; id: number; region?: RegionRef } | { kind: 'face'; face: FaceKey } | MeshPlaneInput;
 export type AxisInput = ConstructionRef | MeshAxisInput | { kind: 'edge' } & EdgePick
@@ -131,16 +140,34 @@ export type BodyPointReference = { body: number; face: FaceKey } & (
 );
 export type SnapPointReference = BodyPointReference | { kind: 'sketchPoint'; id: number; sample: string };
 export type PointReference = ConstructionRef | SurfacePoint | SnapPointReference | MeshPointInput;
+/** A point that a spline has of its own: where it stands, and how far it is moved from there along the axes of the part. */
+export type OwnPoint = Exclude<PointReference, ConstructionRef> & { offset?: Point3 };
+/** A point of a spline: a construction point, which others can use too, or one of its own. */
+export type SplinePoint = ConstructionRef | OwnPoint;
 export interface PointAnchor {
 	reference: PointReference;
 	position: Point3;
 }
-export type ConstructionInput = PlaneInput | AxisInput | SurfacePoint | SnapPointReference | MeshPointInput;
+export type ConstructionInput = PlaneInput | AxisInput | OwnPoint;
+
+/**
+ * The tangent of a spline at one of its points. `flip` turns it round, and `length` is that of half
+ * its handle: without one it is as long as the spline would have it.
+ */
+export type SplineTangent =
+	/** Along an edge of a body or a curve of a sketch, where it is nearest to the point. */
+	| { kind: 'edge'; edge: Extract<AxisInput, { kind: 'edge' | 'sketchLine' }>; flip: boolean; length: number | null }
+	/** Square to a planar or round face, or in it, nearest to the way the spline would run. */
+	| { kind: 'face'; face: Extract<ConstructionInput, { kind: 'face' | 'faceAxis' }>; align: 'normal' | 'tangent'; flip: boolean; length: number | null }
+	/** Half the handle, from the point the way the spline runs. */
+	| { kind: 'free'; vector: Point3 };
 
 export interface ConstructionDefinition {
 	mode: ConstructionMode;
 	inputs: ConstructionInput[];
 	values: number[];
+	/** Of a spline that does not run by itself: one for each of its points, or null. */
+	tangents?: (SplineTangent | null)[];
 }
 
 export interface ConstructionItem extends ConstructionDefinition {
@@ -148,10 +175,18 @@ export interface ConstructionItem extends ConstructionDefinition {
 	name: string;
 }
 
+/** A spline: its cubic segments, and the same as a path to measure and draw. */
+export interface SplineGeometry {
+	kind: 'curve';
+	curve: PathCurve;
+	path: Path;
+}
+
 export type ConstructionGeometry =
 	| { kind: 'plane'; plane: SketchPlane }
 	| { kind: 'axis'; points: Segment }
-	| { kind: 'point'; point: Point3 };
+	| { kind: 'point'; point: Point3 }
+	| SplineGeometry;
 
 /** An angle of the item that is dragged round an axis in the view. */
 export interface ConstructionHandle {
@@ -170,6 +205,16 @@ export interface ConstructionPreview {
 	handle?: ConstructionHandle;
 	/** The path a plane stands on, unless it is an endless axis, how long it is, and where on it the plane is. */
 	path?: { curve?: Path; length: number; distance: number };
+	/** Half the handle of a spline at each of its points, from the point the way the spline runs. */
+	handles?: Point3[];
+	/** How much of each half of these handles the spline follows. */
+	reaches?: HandleReach[];
+}
+
+/** Why a tangent gives a spline no direction: what it follows is gone, or the spline runs square to the face it should lie in. */
+export interface TangentProblem {
+	index: number;
+	reason: 'missing' | 'square';
 }
 
 export interface ConstructionSources {
@@ -212,14 +257,22 @@ export function pointReferenceInputs(items: readonly ConstructionItem[], referen
 		if (input.kind === 'position' && input.plane) add(input.plane);
 		if (input.kind !== 'construction' || seen.has(input.id)) return;
 		seen.add(input.id);
-		items.find(item => item.id === input.id)?.inputs.forEach(add);
+		const item = items.find(item => item.id === input.id);
+		if (!item) return;
+		item.inputs.forEach(add);
+		tangentInputs(item).forEach(add);
 	}
 	references.forEach(add);
 	return result;
 }
 
+/** What the tangents of a spline are bound to. */
+function tangentInputs({ tangents = [] }: ConstructionDefinition): ConstructionInput[] {
+	return tangents.flatMap((tangent): ConstructionInput[] => tangent?.kind === 'edge' ? [tangent.edge] : tangent?.kind === 'face' ? [tangent.face] : []);
+}
+
 export function constructionReferences(definition: ConstructionDefinition): ConstructionInput[] {
-	return definition.inputs.flatMap(input => input.kind === 'position' && input.plane ? [input, input.plane] : [input]);
+	return [...definition.inputs.flatMap(input => input.kind === 'position' && input.plane ? [input, input.plane] : [input]), ...tangentInputs(definition)];
 }
 
 export function resolveConstruction(items: readonly ConstructionItem[], sources: ConstructionSources) {
@@ -279,6 +332,12 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 	}
 
 	function resolvePoint(input: ConstructionInput): { point: Vector3; normal: Vector3 } | undefined {
+		const place = anchorPoint(input);
+		if (place && 'offset' in input && input.offset) place.point.add(new Vector3(...input.offset));
+		return place;
+	}
+
+	function anchorPoint(input: ConstructionInput): { point: Vector3; normal: Vector3 } | undefined {
 		if (input.kind === 'construction') {
 			const geometry = item(input.id)?.geometry;
 			if (geometry?.kind === 'point') return { point: new Vector3(...geometry.point), normal: new Vector3(0, 0, 1) };
@@ -405,6 +464,11 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		return standingPlane(origin, new Vector3(...(across ? plane.y_dir : plane.x_dir)), up, distance);
 	}
 
+	function spline(id: number): SplineGeometry | undefined {
+		const geometry = item(id)?.geometry;
+		return geometry?.kind === 'curve' ? geometry : undefined;
+	}
+
 	function planeAlongPath(inputs: readonly ConstructionInput[], values: readonly number[]): ConstructionPreview | undefined {
 		const { curves, reference } = pathInputs(inputs);
 		if (curves.length + Number(Boolean(reference)) !== inputs.length) return;
@@ -420,7 +484,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			if (curves[0].kind !== 'global') start.lerp(end, 0.5);
 			lines.push([{ type: 'line', a: start.toArray(), b: start.clone().add(direction).toArray() }]);
 		} else for (const input of curves) {
-			const curve = input.kind === 'edge' || input.kind === 'sketchLine' ? sources.curve?.(input) : undefined;
+			const curve = input.kind === 'edge' || input.kind === 'sketchLine' ? sources.curve?.(input) : isSpline(input) ? spline(input.id)?.curve : undefined;
 			if (!curve) return;
 			lines.push(curve);
 		}
@@ -439,7 +503,92 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			path: { curve: axis ? undefined : path, length: path.length, distance } };
 	}
 
-	function evaluate({ mode, inputs, values }: ConstructionDefinition): ConstructionPreview | undefined {
+	/** The normal of a plane, or of a round face where it is nearest to a point: away from its axis, also in a hole. */
+	function faceNormal(face: ConstructionInput, point: Vector3): Vector3 | undefined {
+		if (face.kind !== 'faceAxis') {
+			const plane = resolvePlane(face);
+			return plane && planeNormal(plane);
+		}
+		const round = resolveRound(face);
+		if (!round) return;
+		const direction = new Vector3(...round.direction).normalize();
+		const normal = point.clone().sub(new Vector3(...round.origin));
+		const height = normal.dot(direction);
+		normal.addScaledVector(direction, -height);
+		if (normal.lengthSq() < 1e-12) return;
+		if (round.tube === undefined) return normal.normalize().addScaledVector(direction, -round.slope).normalize();
+		normal.setLength(normal.length() - round.radius).addScaledVector(direction, height);
+		return normal.lengthSq() < 1e-12 ? undefined : normal.normalize();
+	}
+
+	/** Half the handle of a spline at a point, from it the way the spline runs. */
+	function splineHandle(tangent: SplineTangent | null | undefined, point: Vector3, natural: NaturalHandle): Vector3 | undefined {
+		if (!tangent) return natural.direction.clone().multiplyScalar(natural.length);
+		if (tangent.kind === 'free') return new Vector3(...tangent.vector);
+		let direction: Vector3 | undefined;
+		if (tangent.kind === 'edge') {
+			const curve = sources.curve?.(tangent.edge);
+			const path = curve && joinPath([curve]);
+			direction = path && path.at(path.closest(point)).tangent;
+		} else {
+			const normal = faceNormal(tangent.face, point);
+			direction = normal && tangent.align === 'tangent'
+				? natural.direction.clone().addScaledVector(normal, -natural.direction.dot(normal)) : normal;
+		}
+		if (!direction || direction.lengthSq() < 1e-12) return;
+		return direction.setLength((tangent.length ?? natural.length) * (tangent.flip ? -1 : 1));
+	}
+
+	/** The places that a spline runs through, unless it cannot: one is missing, or two neighbours are in the same place. */
+	function fitPoints(inputs: readonly ConstructionInput[], ends: number): { points: Vector3[]; closed: boolean } | undefined {
+		const points: Vector3[] = [];
+		for (const input of inputs) {
+			const point = resolvePoint(input)?.point;
+			if (!point) return;
+			points.push(point);
+		}
+		let closed = ends === 1;
+		// As in a sketch, an end that comes to the start closes the spline.
+		if (!closed && points.length > 3 && points[0].distanceTo(points[points.length - 1]) < splinePointGap) {
+			closed = true;
+			points.pop();
+		}
+		if (closed && points.length < 3) return;
+		if (points.some((point, i) => (i || closed) && point.distanceTo(points[(i || points.length) - 1]) < splinePointGap)) return;
+		return { points, closed };
+	}
+
+	/** What keeps a spline with good points from being drawn. */
+	function tangentProblem({ inputs, values, tangents = [] }: ConstructionDefinition): TangentProblem | undefined {
+		const fit = inputs.length > 1 ? fitPoints(inputs, values[0]) : undefined;
+		if (!fit) return;
+		for (const [index, natural] of naturalHandles(fit.points, fit.closed).entries()) {
+			const tangent = tangents[index];
+			if (splineHandle(tangent, fit.points[index], natural)) continue;
+			return { index, reason: tangent?.kind === 'face' && tangent.align === 'tangent' && faceNormal(tangent.face, fit.points[index]) ? 'square' : 'missing' };
+		}
+	}
+
+	function fitSpline(inputs: readonly ConstructionInput[], ends: number, tangents: ConstructionDefinition['tangents'] = []): ConstructionPreview | undefined {
+		const fit = fitPoints(inputs, ends);
+		if (!fit) return;
+		const { points, closed } = fit;
+		const handles: Vector3[] = [], reaches: HandleReach[] = [];
+		for (const [index, natural] of naturalHandles(points, closed).entries()) {
+			const tangent = tangents[index];
+			const handle = splineHandle(tangent, points[index], natural);
+			if (!handle) return;
+			handles.push(handle);
+			// Without a tangent the spline is the sketcher's, and a length that is asked for holds both ways.
+			const held = tangent && tangent.kind !== 'free' && tangent.length === null;
+			reaches.push(held ? heldReach(natural.length, natural.chords) : [1, 1]);
+		}
+		const curve = splineCurve(points, handles, reaches, closed);
+		const path = joinPath([curve]);
+		return path && { geometry: { kind: 'curve', curve, path }, handles: handles.map(handle => handle.toArray()), reaches };
+	}
+
+	function evaluate({ mode, inputs, values, tangents }: ConstructionDefinition): ConstructionPreview | undefined {
 		const spec = constructionModes[mode];
 		if (!validInputCount(mode, inputs.length) || values.length !== spec.fields.length || !values.every(Number.isFinite)) return;
 		const [a, b, c] = inputs;
@@ -588,9 +737,10 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 					: anchor.point.addScaledVector(anchor.normal, first).toArray();
 				return { geometry: { kind: 'point', point } };
 			}
+			case 'fitSpline': return fitSpline(inputs, first, tangents);
 		}
 	}
-	return { item, evaluate, resolvePoint, resolvePlane };
+	return { item, evaluate, resolvePoint, resolvePlane, tangentProblem };
 }
 
 function readObject(value: unknown): Record<string, unknown> {
@@ -698,12 +848,49 @@ function readConstructionInput(value: unknown, mode: ConstructionPickMode): Cons
 	}
 	if (mode === 'perpendicularBase') return readPlaneInput(value);
 	if (mode === 'perpendicularReference' && (input.kind === 'datum' || input.kind === 'sketch' || input.kind === 'face' || input.kind === 'meshPlane')) return readPlaneInput(value);
+	if ((mode === 'path' || mode === 'pathNext') && input.kind === 'construction' && input.curve === true) return { kind: 'construction', id: readId(input.id), curve: true };
 	if (mode === 'path' || (mode === 'pathNext' && (input.kind === 'edge' || input.kind === 'sketchLine'))) return readAxisInput(value, mode);
 	if (mode === 'face') {
 		if (input.kind === 'face' || input.kind === 'meshPlane') return readPlaneInput(value);
 		throw new Error('Invalid construction face.');
 	}
-	return readPointReference(input, mode !== 'snapPoint');
+	const point = readPointReference(input, mode !== 'snapPoint');
+	if (input.offset === undefined) return point;
+	if (mode !== 'splinePoint' || point.kind === 'construction') throw new Error('Invalid construction point.');
+	return { ...point, offset: readVector(input.offset) };
+}
+
+function readTangent(value: unknown): SplineTangent | null {
+	if (value === null) return null;
+	const tangent = readObject(value);
+	if (tangent.kind === 'free') {
+		const vector = readVector(tangent.vector);
+		if (Math.hypot(...vector) < 1e-9) throw new Error('Invalid spline tangent.');
+		return { kind: 'free', vector };
+	}
+	const { flip, length } = tangent;
+	if (typeof flip !== 'boolean' || (length !== null && (typeof length !== 'number' || !Number.isFinite(length) || length <= 0))) {
+		throw new Error('Invalid spline tangent.');
+	}
+	if (tangent.kind === 'edge') {
+		const edge = readAxisInput(tangent.edge, 'pathNext');
+		if (edge.kind === 'edge' || edge.kind === 'sketchLine') return { kind: 'edge', edge, flip, length };
+	}
+	if (tangent.kind === 'face' && (tangent.align === 'normal' || tangent.align === 'tangent')) {
+		const face = readObject(tangent.face);
+		if (face.kind === 'face' || face.kind === 'faceAxis') {
+			return { kind: 'face', face: { kind: face.kind, face: readFace(face.face) }, align: tangent.align, flip, length };
+		}
+	}
+	throw new Error('Invalid spline tangent.');
+}
+
+/** The tangents of a definition as a file holds them, unless none is set. */
+function readTangents(value: unknown, mode: ConstructionMode, points: number): Pick<ConstructionDefinition, 'tangents'> {
+	if (value === undefined) return {};
+	if (mode !== 'fitSpline' || !Array.isArray(value) || value.length !== points) throw new Error('Invalid spline tangents.');
+	const tangents = value.map(readTangent);
+	return tangents.some(tangent => tangent) ? { tangents } : {};
 }
 
 export function readPointReference(value: unknown, allowConstruction = true): PointReference {
@@ -762,7 +949,8 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 			|| !item.values.every(entry => typeof entry === 'number' && Number.isFinite(entry))
 			|| !validOptions(spec.fields, item.values)) throw new Error('Invalid construction definition.');
 		return { id: unique(item.id), name: item.name.trim().slice(0, 120), mode,
-			inputs: item.inputs.map((input, index) => readConstructionInput(input, constructionPickMode(mode, index))), values: item.values };
+			inputs: item.inputs.map((input, index) => readConstructionInput(input, constructionPickMode(mode, index))), values: item.values,
+			...readTangents(item.tangents, mode, item.inputs.length) };
 	});
 	const known = new Map(entries.map(item => [item.id, item]));
 	const visiting = new Set<number>();
@@ -778,7 +966,7 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 			const target = known.get(ref.id);
 			const pick = constructionPickMode(item.mode, index);
 			const kind = target && constructionModes[target.mode].kind;
-			if (!kind || !(input.kind === 'position' ? kind === 'plane' : picksConstruction(pick, kind))) throw new Error('Invalid construction reference.');
+			if (!kind || !(input.kind === 'position' ? kind === 'plane' : picksConstruction(pick, kind)) || (kind === 'curve') !== isSpline(input)) throw new Error('Invalid construction reference.');
 			validate(target);
 		}
 		visiting.delete(item.id);

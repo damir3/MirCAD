@@ -102,10 +102,11 @@ export function planeFrame(plane: SketchPlane): Frame {
 	return { origin: vec(plane.origin), x: vec(plane.x_dir), z: vec(planeNormal(plane).toArray()) };
 }
 
-/** A construction item's frame: a plane's own, an axis from its middle, a point with the part's axes. */
+/** A construction item's frame: a plane's own, an axis from its middle, a point with the part's axes. A spline has none. */
 export function constructionFrame(geometry: ConstructionGeometry): Frame | undefined {
 	if (geometry.kind === 'plane') return planeFrame(geometry.plane);
 	if (geometry.kind === 'point') return { origin: vec(geometry.point), x: [1, 0, 0], z: [0, 0, 1] };
+	if (geometry.kind === 'curve') return;
 	const [a, b] = geometry.points.map(point => new Vector3(...point));
 	const z = b.clone().sub(a);
 	if (z.lengthSq() < 1e-18) return;

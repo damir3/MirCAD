@@ -62,6 +62,8 @@ export class ModelBuildCoordinator {
 	/** How many rebuilds are preparing their steps, and the revision the worker is building. */
 	private preparing = 0;
 	private pendingRevision: number | undefined;
+	/** Whether the caller of `clear` is about to build the part. */
+	private awaited = false;
 	/** The percent of the rebuild on its way that the status bar shows. */
 	private percent = 0;
 	private readonly settled: (() => void)[] = [];
@@ -96,6 +98,10 @@ export class ModelBuildCoordinator {
 	/** Whether a build is on its way: its steps are being prepared, or the worker builds them. */
 	get building(): boolean {
 		return this.preparing > 0 || this.pendingRevision !== undefined;
+	}
+	/** Whether the bodies are still to come: until then, a face or an edge that is not there is not missing. */
+	get awaitingBodies(): boolean {
+		return this.building || this.awaited || this.isOpening();
 	}
 	/** Resolves once no build is on its way. */
 	async whenBuilt(): Promise<void> {
@@ -312,8 +318,10 @@ export class ModelBuildCoordinator {
 		this.display.refresh();
 	}
 
-	clear(failed = false): void {
+	/** `awaited` when a build of the part follows. */
+	clear(failed = false, awaited = false): void {
 		this.buildFailed = failed;
+		this.awaited = awaited;
 		this.display.releasePreview();
 		this.sequence++;
 		this.steps = [];
@@ -334,11 +342,14 @@ export class ModelBuildCoordinator {
 
 	async rebuild(appended?: Feature): Promise<void> {
 		this.preparing++;
+		this.awaited = false;
 		try {
 			await this.prepareBuild(appended);
 		} finally {
 			this.preparing--;
 			this.settle();
+			// Nothing was sent to the worker, whose answer would refresh what waits for the bodies.
+			if (!this.building) this.display.refresh();
 		}
 	}
 

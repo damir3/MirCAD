@@ -67,8 +67,8 @@ const partOperation = z.discriminatedUnion('op', [
 	z.looseObject({
 		op: z.literal('add_construction'), as, name: z.string().optional().describe('What the timeline shows.'),
 		mode: z.string().describe('How it is made, such as offsetPlane. describe_operations with kinds ["construction"] has all modes and their fields.'),
-	}).describe('Adds a construction plane, axis or point, with the fields of its mode beside these.'),
-	z.looseObject({ op: z.literal('edit_construction'), id: itemId, mode: z.string() }).describe('Defines a construction item anew, with a mode and all its fields as in add_construction. Operations that use it follow; a sketch drawn on it stays where it is.'),
+	}).describe('Adds a construction plane, axis, point or spline, with the fields of its mode beside these. A spline (fitSpline) is a path in space for a pipe or a sweep, such as a cable.'),
+	z.looseObject({ op: z.literal('edit_construction'), id: itemId, mode: z.string() }).describe('Defines a construction item anew, with a mode and all its fields as in add_construction, or moves points of a spline with move. Operations that use it follow; a sketch drawn on it stays where it is.'),
 	z.strictObject({
 		op: z.literal('set_material'), bodies: z.array(itemId).min(1),
 		material: materialChoice

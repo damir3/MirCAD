@@ -11,7 +11,7 @@ import { assemblyToolBlock, modelToolBlock, ModelTools, setToolButton, takesSurf
 
 const noop = () => {};
 const model = (contents: Partial<ModelContents> = {}): ModelContents => ({
-	failed: false, bodies: 0, solidBodies: contents.bodies ?? 0, surfaces: 0, builtBodies: contents.bodies ?? 0, sketches: 0, construction: 0, constructionPoints: 0, references: 0, unfolded: 0, flatPatterns: 0, ...contents,
+	failed: false, bodies: 0, solidBodies: contents.bodies ?? 0, surfaces: 0, builtBodies: contents.bodies ?? 0, sketches: 0, construction: 0, constructionPoints: 0, splines: 0, references: 0, unfolded: 0, flatPatterns: 0, ...contents,
 });
 const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents => ({ components: 0, solids: contents.components ?? 0, motions: 0, selected: 0, exploded: false, ...contents });
 
@@ -32,6 +32,8 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.deepEqual(startable(model({ construction: 1 })), [...fromOrigin, 'boundaryFill', 'circularPattern', 'pattern', 'mirror']);
 	assert.equal(modelToolBlock('pathPattern', model({ construction: 1, sketches: 1 })), undefined);
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
+	assert.deepEqual(startable(model({ construction: 1, splines: 1 })).filter(tool => tool === 'pipe' || tool === 'pathPattern'), ['pipe', 'pathPattern'], 'A spline is a path by itself');
+	assert.equal(modelToolBlock('pipe', model()), 'Needs a sketch, a body or a spline.');
 
 	const one = startable(model({ bodies: 1 }));
 	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['contourFlange', 'bend', 'refold', 'nest', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference', 'compare']);

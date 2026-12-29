@@ -322,13 +322,14 @@ export class ProjectTreeController {
 
 	private updateConstructionTree(): void {
 		const resolver = this.workspace.construction.constructionResolver();
+		const { awaitingBodies } = this.workspace.modelBuild;
 		this.constructionTreeSection.hidden = !this.workspace.documents.project.construction.length;
 		this.setEye(this.constructionVisibility, 'construction', this.workspace.visibility.construction.group);
 		this.constructionTree.replaceChildren(...this.workspace.documents.project.construction.map(entry => {
 			const spec = constructionModes[entry.mode];
 			const target: ProjectItem = { kind: 'construction', id: entry.id };
 			const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(entry.id);
-			const meta = rolledBack ? 'Rolled back' : resolver.item(entry.id) ? undefined : 'Missing reference';
+			const meta = rolledBack ? 'Rolled back' : awaitingBodies || resolver.item(entry.id) ? undefined : 'Missing reference';
 			const { item, main } = this.treeItem(entry.name, spec.kind, this.itemSelected(target), meta);
 			main.id = `construction-item-${entry.id}`;
 			main.dataset.construction = String(entry.id);
@@ -345,7 +346,7 @@ export class ProjectTreeController {
 		this.analysisTree.replaceChildren(...sections.map(entry => {
 			const target: ProjectItem = { kind: 'section', id: entry.id };
 			const resolved = this.workspace.sections.resolveSectionItem(entry);
-			const meta = !resolved ? 'Missing reference' : resolved.error ? 'Expression error' : undefined;
+			const meta = !resolved ? this.workspace.modelBuild.awaitingBodies ? undefined : 'Missing reference' : resolved.error ? 'Expression error' : undefined;
 			const { item, main } = this.treeItem(entry.name, 'section', this.itemSelected(target), meta);
 			main.id = `section-item-${entry.id}`;
 			main.dataset.section = String(entry.id);

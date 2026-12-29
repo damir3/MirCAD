@@ -1,6 +1,6 @@
 import { alignMatrix, alignSnapFrame, type AlignSnap } from './align';
 import { sketchPathCurve } from './pathCurve';
-import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
+import { resolveConstruction, type PointReference, type SnapPointReference, type SplineGeometry } from './construction';
 import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
 import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extrudeGizmo';
@@ -12,9 +12,9 @@ import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep
 import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, flangeStep, flatPatternStep, hemStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, refoldStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep, unfoldStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { primitiveStepShape, type GearShape } from './primitives';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, followsPath, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, pathSplines, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
-import { bendStep, surfaceStep } from './surfaceCurves';
+import { bendStep, lostPathSpline, surfaceStep } from './surfaceCurves';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
 import { MISSING_REFERENCES } from './sketchProtocol';
 import type { NamedCircle, NamedCurve, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
@@ -382,7 +382,25 @@ export async function prepareModelSteps(
 			if (incomplete) break;
 			continue;
 		}
-		if (points.length) {
+		// A path takes its splines as they are on the model made so far, not as later operations leave them.
+		const splines = new Map<number, SplineGeometry>();
+		if (followsPath(feature) && points.length) {
+			try {
+				const resolver = await pointResolver(feature);
+				if (!context.isCurrent() || !resolver) return;
+				for (const { id } of pathSplines(feature.path)) {
+					const geometry = resolver.item(id)?.geometry;
+					if (geometry?.kind === 'curve') splines.set(id, geometry);
+				}
+			} catch {
+				if (!context.isCurrent()) return;
+			}
+			if (pathSplines(feature.path).some(({ id }) => !splines.has(id))) {
+				block(feature, lostPathSpline);
+				if (!validateGeometry) chain.block(feature);
+				continue;
+			}
+		} else if (points.length) {
 			let located: Exclude<Feature, { kind: 'hole' | 'thread' | 'align' }> | undefined;
 			try {
 				const resolver = await pointResolver(feature);
@@ -645,7 +663,7 @@ export async function prepareModelSteps(
 			}
 			if (failure === undefined) {
 				const place = (id: number) => placed.get(id);
-				const step = feature.kind === 'bend' ? bendStep(feature, place) : surfaceStep(feature, place);
+				const step = feature.kind === 'bend' ? bendStep(feature, place) : surfaceStep(feature, place, id => splines.get(id));
 				if (typeof step === 'string') failure = `Operation ${feature.id}: ${step}`;
 				else steps.push(step);
 			}
@@ -934,7 +952,7 @@ export async function prepareModelSteps(
 					const state = context.sketchStates.get(sketch.id);
 					const plane = sketch.support ? projection?.frame : staticPlane(sketch);
 					return state && plane ? { state, plane, projection } : undefined;
-				});
+				}, id => splines.get(id));
 			if (!pathSteps.length) {
 				const message = `Operation ${feature.id}: The Pattern on Path curve is unavailable.`;
 				if (validateGeometry) {
@@ -1028,7 +1046,7 @@ export async function prepareModelSteps(
 					const state = context.sketchStates.get(sketch.id);
 					const plane = sketch.support ? projection?.frame : staticPlane(sketch);
 					return state && plane ? { state, plane, projection } : undefined;
-				});
+				}, id => splines.get(id));
 			if (!pathSteps.length) {
 				const message = `Operation ${feature.id}: The ${feature.kind === 'pipe' ? 'Pipe' : 'Sweep'} path is unavailable.`;
 				if (validateGeometry) {

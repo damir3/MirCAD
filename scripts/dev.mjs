@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,8 @@ const modelKernel = resolve(root, 'web/pkg');
 const sketcherKernel = resolve(root, 'build/dev/sketcher-kernel');
 const sketcherHtml = resolve(sketcher, 'index.html');
 const sketcherPublic = resolve(sketcher, 'public');
+const examples = resolve(root, 'tests/assets');
+const menu = normalizePath(resolve(root, 'frontend/src/main.ts'));
 const fromFile = file => '/@fs/' + normalizePath(file);
 const kernelSources = (directory, source) => ['Cargo.toml', 'Cargo.lock', '.cargo', source].map(path => resolve(directory, path));
 
@@ -42,6 +45,15 @@ function watchKernel(server, files, build) {
 	server.httpServer?.once('close', () => clearTimeout(timer));
 }
 
+// Puts a new example in the menu from the next load of the page on. Vite itself would reload the page at once, and an open document would be lost.
+function watchExamples(server) {
+	const watcher = watch(examples, () => {
+		const { moduleGraph } = server.environments.client;
+		for (const module of moduleGraph.getModulesByFile(menu) ?? []) moduleGraph.invalidateModule(module);
+	});
+	server.httpServer?.once('close', () => watcher.close());
+}
+
 export function mircadDev() {
 	return {
 		name: 'mircad-dev',
@@ -62,6 +74,7 @@ export function mircadDev() {
 			watchKernel(server, kernelSources(root, 'src'), buildModel);
 			watchKernel(server, kernelSources(sketcher, 'crates'), buildSketcher);
 			server.watcher.add([sketcherHtml, sketcherPublic]);
+			watchExamples(server);
 			server.middlewares.use(async (request, response, next) => {
 				const url = new URL(request.url, 'http://localhost');
 				const { pathname } = url;
@@ -87,7 +100,7 @@ export function mircadDev() {
 			});
 		},
 		handleHotUpdate({ file, server }) {
-			if (file.startsWith(modelKernel + sep) || file.startsWith(sketcherKernel + sep)) return [];
+			if ([modelKernel, sketcherKernel, examples].some(path => file.startsWith(path + sep))) return [];
 			if (file === sketcherHtml || file.startsWith(sketcherPublic + sep)) {
 				server.ws.send({ type: 'full-reload', path: '*' });
 				return [];

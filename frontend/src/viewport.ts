@@ -1,7 +1,9 @@
 import type { InspectorPopup, PopupTool } from './inspectorPopup';
-import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type PlaneInput, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
-import { datumFrame, faceIndex, faceIndices } from './modelInputs';
-import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
+import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type PlaneInput, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference, type SplineGeometry } from './construction';
+import { datumFrame, faceIndex, faceIndices, splinePoints } from './modelInputs';
+import { createConstructionGizmo, type ConstructionDisplay, type SplineDrawing } from './constructionGizmo';
+import type { SplinePlace } from './splineCurve';
+import { createSplineHandleGizmo } from './splineHandleGizmo';
 import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
 import type { SketchReferenceSource } from './sketchReferences';
 import type { SectionView } from './sketchSections';
@@ -182,6 +184,7 @@ export interface PathPickFilter {
 	openEndpoints: readonly Point3[];
 	selectedEdges: readonly EdgePick[];
 	selectedCurves: readonly { sketchId: number; curveId: string }[];
+	selectedSplines: readonly number[];
 	closed: boolean;
 }
 
@@ -210,15 +213,24 @@ export type ModelPickTarget = ProfilePick | { kind: 'face'; pick: BodyPick };
 type SketchAxisPick = { kind: 'line'; sketchId: number; line: string };
 export type ModelSelectionTarget = ModelPickTarget | SketchAxisPick;
 export type AxisPick = SketchAxisPick | { kind: 'face'; pick: BodyPick; boundary?: string } | { kind: 'edge'; pick: EdgePick } | { kind: 'global'; axis: GlobalAxis };
-export type SweepPathPick = { kind: 'sketch'; sketchId: number; curveId: string } | ({ kind: 'edge' } & EdgePick);
+export type SweepPathPick = { kind: 'sketch'; sketchId: number; curveId: string } | ({ kind: 'edge' } & EdgePick) | { kind: 'construction'; id: number };
+/** A curve under the pointer, and points along it. */
+interface PathCurveHit<Kind extends SweepPathPick['kind'] = 'sketch' | 'construction'> {
+	target: Extract<SweepPathPick, { kind: Kind }>;
+	points: Point3[];
+}
 export type SelectionMode = 'replace' | 'add' | 'toggle';
 export type AxisPickSource = 'auto' | 'face' | 'edge' | 'line' | 'origin';
 export type SketchRegionSelection = number | 'all';
 
-type ConstructionViewportPickMode = ConstructionPickMode | 'midplane' | 'primitivePoint';
+type ConstructionViewportPickMode = ConstructionPickMode | 'midplane' | 'primitivePoint' | 'splineTangent';
 export type ConstructionViewportInput = ConstructionInput
 	| { kind: 'planePoint'; point: Point3; coordinates?: Coordinates }
 	| { kind: 'surfacePoint'; reference: PointReference }
+	/** One of the points of the spline that is drawn, a place on it, or the checkmark that finishes it. */
+	| { kind: 'fitPoint'; index: number }
+	| { kind: 'splineCurve' } & SplinePlace
+	| { kind: 'splineFinish' }
 	/** The plane or round face for a perpendicular plane, and where the pointer met it. */
 	| { kind: 'perpendicularBase'; base: PlaneInput | Extract<ConstructionInput, { kind: 'faceAxis' | 'meshAxis' }>; ray: { origin: Point3; direction: Point3 }; point?: Point3 }
 	| { kind: 'pathCurve'; curve: SweepPathPick }
@@ -378,6 +390,7 @@ export function createViewport(
 	let hoveredSweepCurve: readonly Point3[] | undefined;
 	let axisSource: AxisPickSource = 'auto';
 	let pathEdgesFirst = false;
+	let pathSplines = false;
 	let hoveredLine: readonly [Point3, Point3] | undefined;
 	let selectedAxis: readonly [Point3, Point3] | undefined;
 	let hoveredEdge: EdgePick | undefined;
@@ -402,6 +415,7 @@ export function createViewport(
 	let combineOperation: CombineOperation = 'join';
 	let constructionSelection: ConstructionSelection | undefined;
 	let constructionMode: ConstructionViewportPickMode | undefined;
+	let splineDrawing: SplineDrawing | undefined;
 	let constructionItems: readonly ConstructionDisplay[] = [];
 	let hasConstruction = false;
 	let externalHover: ExternalHoverTarget;
@@ -1174,6 +1188,8 @@ export function createViewport(
 
 	const coilGizmo = createCoilGizmo(host, gizmoScene, getCamera, controls, { onChange: onCoilChange, requestRender: render });
 
+	const splineHandleGizmo = createSplineHandleGizmo(host, getCamera, controls, render);
+
 	/** Gizmos with arrows and when they take the pointer. Where they overlap, the first one gets it. */
 	const arrowGizmos: readonly { gizmo: ArrowControl<unknown>; takesPointer: (mode: ViewportPickMode) => boolean }[] = [
 		{ gizmo: chamferGizmo, takesPointer: mode => mode === 'edge' },
@@ -1181,6 +1197,7 @@ export function createViewport(
 		{ gizmo: flangeGizmo, takesPointer: showsEdgeTool },
 		{ gizmo: pullGizmo, takesPointer: mode => mode === 'pull' },
 		{ gizmo: coilGizmo, takesPointer: mode => mode === 'construction' },
+		{ gizmo: splineHandleGizmo, takesPointer: mode => mode === 'construction' },
 		{ gizmo: transformGizmo, takesPointer: hasTransformArrows },
 		{ gizmo: extrudeDistance2Gizmo, takesPointer: mode => mode === 'extrude' || mode === 'sweepPath' },
 		{ gizmo: patternSpacing1Gizmo, takesPointer: mode => isPatternMode(mode) },
@@ -1894,10 +1911,39 @@ export function createViewport(
 			? [{ edge, ends: [point(edgeOffsets[index]), point(edgeOffsets[index + 1] - 1)] as const }] : []);
 	}
 
-	/** The sketch curve or the edge that a click picks for a path. */
-	function pickPathAt(x: number, y: number, other: boolean, isTouch = false): { curve?: ReturnType<typeof pickSketchCurveAt>; edge?: EdgePick } {
+	const splineOutlines = new WeakMap<SplineGeometry, Point3[]>();
+
+	/** A spline of the construction under the pointer, nearer to it than `radius`. */
+	function pickSplineAt(x: number, y: number, radius: number, excluded: ReadonlySet<number>): PathCurveHit | undefined {
+		const id = constructionGizmo.pick(x, y, 'curve', excluded, radius);
+		const geometry = constructionItems.find(item => item.id === id)?.geometry;
+		if (id === undefined || geometry?.kind !== 'curve') return;
+		const points = splineOutlines.get(geometry) ?? splinePoints(geometry);
+		// The same array while the pointer stays on the spline, so that nothing is drawn anew.
+		splineOutlines.set(geometry, points);
+		return { target: { kind: 'construction', id }, points };
+	}
+
+	/** The splines that would not carry the path of a pattern on. */
+	function detachedSplines(): ReadonlySet<number> {
+		const filter = pickMode === 'patternPath' ? pathPickFilter : undefined;
+		if (!filter) return new Set();
+		return new Set(constructionItems.flatMap(({ id, geometry }) => {
+			if (geometry.kind !== 'curve' || filter.selectedSplines.includes(id)) return [];
+			const ends = [geometry.path.at(0), geometry.path.at(geometry.path.length)];
+			return !filter.closed && ends.some(({ point }) => pointNearAny(point.toArray(), filter.openEndpoints)) ? [] : [id];
+		}));
+	}
+
+	/** The sketch curve or spline, or the edge, that a click picks for a path. */
+	function pickPathAt(x: number, y: number, other: boolean, isTouch = false): { curve?: PathCurveHit; edge?: EdgePick } {
 		const edge = () => pickEdgeAt(x, y, isTouch ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
-		const curve = () => pickSketchCurveAt(x, y, isTouch ? 18 : 9);
+		const curve = (): PathCurveHit | undefined => {
+			const radius = isTouch ? 18 : 9;
+			const sketched = pickSketchCurveAt(x, y, radius);
+			const spline = pathSplines || pickMode === 'patternPath' ? pickSplineAt(x, y, sketched?.distance ?? radius, detachedSplines()) : undefined;
+			return spline ?? sketched;
+		};
 		if (!pathEdgesFirst || pickMode !== 'sweepPath') {
 			const found = other ? undefined : curve();
 			return found ? { curve: found } : { edge: edge() };
@@ -1906,12 +1952,12 @@ export function createViewport(
 		return found ? { edge: found } : { curve: curve() };
 	}
 
-	function pickSketchCurveAt(x: number, y: number, radius: number): { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[] } | undefined {
+	function pickSketchCurveAt(x: number, y: number, radius: number): { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[]; distance: number } | undefined {
 		const rect = renderer.domElement.getBoundingClientRect();
 		const pointer = new Vector2(x - rect.left, y - rect.top);
 		camera.updateMatrixWorld();
 		let nearest = radius * radius;
-		let hit: { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[] } | undefined;
+		let hit: PathCurveHit<'sketch'> | undefined;
 		for (const { data, group, curves } of sketches.values()) {
 			if (!group.visible || data.id === sketchView?.id) continue;
 			for (const { id, points } of curves) {
@@ -1932,7 +1978,7 @@ export function createViewport(
 				}
 			}
 		}
-		return hit;
+		return hit && { ...hit, distance: Math.sqrt(nearest) };
 	}
 
 	/** Geometry under the pointer that can be projected into the open sketch: a vertex or a sketch point
@@ -2226,7 +2272,22 @@ export function createViewport(
 	let primitivePlane: SketchPlane | undefined;
 	let hoveredSketchPlane: number | undefined;
 
-	function pickPlacementPlanePoint(x: number, y: number, frame: SketchPlane | undefined, snap?: ConstructionHit): ConstructionHit | undefined {
+	/**
+	 * Where a click in empty space puts a point of the spline: on the plane through the point before
+	 * that faces the viewer, or on XY for the first one, unless XY is seen from the side.
+	 */
+	function splinePlane(points: readonly Point3[]): { frame: SketchPlane; gridded: boolean } {
+		camera.updateMatrixWorld();
+		const last = points.at(-1);
+		const facing = Math.abs(camera.getWorldDirection(new Vector3()).z);
+		if (!last && facing >= 0.15) return { frame: XY_PLANE, gridded: true };
+		// Seen from straight above or below, the plane is level and the grid lies over it.
+		if (last && facing > 1 - 1e-9) return { frame: { ...XY_PLANE, origin: [0, 0, last[2]] }, gridded: true };
+		const direction = (column: number) => new Vector3().setFromMatrixColumn(camera.matrixWorld, column).normalize().toArray();
+		return { frame: { origin: last ?? controls.target.toArray(), x_dir: direction(0), y_dir: direction(1) }, gridded: false };
+	}
+
+	function pickPlacementPlanePoint(x: number, y: number, frame: SketchPlane | undefined, snap?: ConstructionHit, gridded = true): ConstructionHit | undefined {
 		if (!frame) return snap;
 		const ndc = pointerNdc(x, y);
 		if (!ndc) return snap;
@@ -2238,7 +2299,7 @@ export function createViewport(
 		const hit = raycaster.ray.intersectPlane(plane, new Vector3());
 		if (!hit) return snap;
 		const intersection = hit.toArray();
-		const coordinates = grid.snapCoordinates(intersection);
+		const coordinates = gridded ? grid.snapCoordinates(intersection) : undefined;
 		const point = coordinates ? sketchPoint(frame, coordinates) : intersection;
 		return {
 			input: { kind: 'planePoint', point, coordinates },
@@ -2312,8 +2373,11 @@ export function createViewport(
 			if (axis) return { input: { kind: 'global', axis } };
 			const id = constructionGizmo.pick(x, y, 'axis', excludedConstruction, radius);
 			if (id !== undefined) return { input: { kind: 'construction', id } };
-			const curve = pickSketchCurveAt(x, y, radius);
-			if (curve) return { input: { kind: 'pathCurve', curve: curve.target }, curve: curve.points };
+			const sketched = pickSketchCurveAt(x, y, radius);
+			const curve = pickSplineAt(x, y, sketched?.distance ?? radius, excludedConstruction) ?? sketched;
+			if (curve) {
+				return { input: { kind: 'pathCurve', curve: curve.target }, curve: curve.points, constructionId: curve.target.kind === 'construction' ? curve.target.id : undefined };
+			}
 		}
 		const edge = pickEdgeAt(x, y, radius);
 		if (edge) return { input: { kind: 'pathCurve', curve: { kind: 'edge', ...edge } }, edge };
@@ -2321,6 +2385,21 @@ export function createViewport(
 		if (mesh) return mesh;
 		const axis = alt ? undefined : pickOriginAxisAt(x, y, radius);
 		if (axis) return { input: { kind: 'global', axis } };
+	}
+
+	/** What a tangent of a spline can follow: an edge, a curve of a sketch, or a planar or round face. */
+	function pickTangentGuide(x: number, y: number, alt: boolean, radius: number): ConstructionHit | undefined {
+		if (!alt) {
+			const edge = pickEdgeAt(x, y, radius);
+			if (edge) return { input: { kind: 'edge', ...edge }, edge };
+			const sketched = pickSketchCurveAt(x, y, radius);
+			if (sketched) return { input: { kind: 'sketchLine', id: sketched.target.sketchId, line: sketched.target.curveId }, curve: sketched.points };
+		}
+		const hit = pickSurfaceAt(x, y);
+		const axis = hit?.pick.face === undefined ? undefined : models.get(hit.pick.body)?.faceAxes[hit.pick.face];
+		if (hit && axis?.planar) return { input: { kind: 'face', face: axis.key }, face: hit.pick };
+		const round = pickRoundFace(x, y);
+		return round && { input: round.input, face: round.face };
 	}
 
 	function pickConstruction(x: number, y: number, alt: boolean, radius: number, mode = constructionMode): ConstructionHit | undefined {
@@ -2335,14 +2414,25 @@ export function createViewport(
 		}
 		if (mode === 'perpendicularBase') return pickPerpendicularBase(x, y, alt, radius);
 		if (mode === 'path') return pickConstructionPath(x, y, alt, radius);
+		if (mode === 'splineTangent') return pickTangentGuide(x, y, alt, radius);
 		if (mode === 'perpendicularReference') {
 			const point = alt ? undefined : pickConstruction(x, y, false, radius, 'scenePoint');
 			if (point?.input) return point;
 			const plane = pickConstruction(x, y, alt, radius, 'plane');
 			return plane ? { ...plane, markers: point?.markers, repick: point?.repick } : point;
 		}
+		const spline = mode === 'splinePoint' ? splineDrawing : undefined;
+		if (spline) {
+			if (constructionGizmo.overFinish(x, y)) return { input: { kind: 'splineFinish' } };
+			const index = constructionGizmo.pickFitPoint(x, y, radius);
+			if (index !== undefined) return { input: { kind: 'fitPoint', index }, marker: spline.points[index] };
+			if (!spline.extended) {
+				const place = constructionGizmo.pickSplineCurve(x, y, radius);
+				return place && { input: { kind: 'splineCurve', ...place }, marker: place.point };
+			}
+		}
 		const primitivePoint = mode === 'primitivePoint';
-		const constructPoint = mode === 'constructPoint';
+		const constructPoint = mode === 'constructPoint' || mode === 'splinePoint';
 		const preferFace = alt && !constructPoint;
 		if (primitivePoint && preferFace) return pickPlacementPlanePoint(x, y, primitivePlane);
 		const midplane = mode === 'midplane';
@@ -2431,9 +2521,19 @@ export function createViewport(
 			if (planeHit?.gridSnap) return planeHit;
 			return picked?.reference ? { ...hitResult, input: picked.reference } : planeHit;
 		}
-		return picked?.reference
-			? { ...hitResult, input: { kind: 'surfacePoint', reference: picked.reference } }
-			: pickPlacementPlanePoint(x, y, XY_PLANE, hitResult);
+		if (picked?.reference) return { ...hitResult, input: { kind: 'surfacePoint', reference: picked.reference } };
+		const { frame, gridded } = spline ? splinePlane(spline.points) : { frame: XY_PLANE, gridded: true };
+		return pickPlacementPlanePoint(x, y, frame, hitResult, gridded);
+	}
+
+	/** Where the drawn spline would go on to if the pointer clicked. */
+	function splineTip(hit: ConstructionHit | undefined): Point3 | undefined {
+		const input = hit?.input;
+		if (!input || !splineDrawing || input.kind === 'splineFinish') return;
+		if (input.kind === 'fitPoint') return input.index === 0 && splineDrawing.closable ? splineDrawing.points[0] : undefined;
+		if (input.kind !== 'construction') return hit.marker;
+		const geometry = constructionItems.find(item => item.id === input.id)?.geometry;
+		return geometry?.kind === 'point' ? geometry.point : undefined;
 	}
 
 	type ScenePointSample = { point: Point3; reference?: PointReference; movedPreview?: boolean };
@@ -3132,6 +3232,7 @@ export function createViewport(
 		holeHover = undefined;
 		holeHoverMarkers = [];
 		constructionGizmo.setMarkers([]);
+		constructionGizmo.setSplineTip(undefined);
 		if (setReferenceHover(undefined)) render();
 		if (alignHover) {
 			alignHover = undefined;
@@ -3206,7 +3307,8 @@ export function createViewport(
 			movePointHover = undefined;
 			let overReference: number | undefined;
 			let overMesh: typeof referenceHover;
-			const { over: overArrow, changed: arrowChanged } = hoverArrows(pointerNdc(x, y));
+			const overFinish = pickMode === 'construction' && constructionGizmo.overFinish(x, y);
+			const { over: overArrow, changed: arrowChanged } = hoverArrows(overFinish ? undefined : pointerNdc(x, y));
 			if (!overArrow && ((pickMode === 'select' && !altKey) || picksEdges())) hoveredEdge = pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX);
 			if (pickMode === 'select' && !hoveredEdge && !altKey) hoveredLine = pickSketchAxisAt(x, y, 6)?.points;
 			if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
@@ -3214,6 +3316,8 @@ export function createViewport(
 				const { curve, edge } = pickPathAt(x, y, altKey);
 				hoveredSweepCurve = curve?.points;
 				hoveredEdge = edge;
+				patternHoveredConstruction = curve?.target.kind === 'construction' ? curve.target.id : undefined;
+				constructionGizmo.setMarkers([], undefined, patternHoveredConstruction);
 			} else if (pickMode === 'construction') {
 				constructionHover = overArrow ? undefined : pickConstruction(x, y, altKey, 10);
 				const hit = constructionHover;
@@ -3227,6 +3331,7 @@ export function createViewport(
 				hoveredSweepCurve = hit?.curve;
 				constructionGizmo.setMarkers(hit?.markers ?? [], hit?.marker,
 					hit?.input?.kind === 'construction' ? hit.input.id : hit?.constructionId, hit?.gridSnap);
+				constructionGizmo.setSplineTip(splineTip(hit));
 			} else if (pickMode === 'reference') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
 				const pick = overArrow ? undefined : pickReferenceAt(x, y, 12);
@@ -3406,6 +3511,8 @@ export function createViewport(
 		if (overlay || !event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
 		if (!ndc) return;
+		// The checkmark lies over the arrows.
+		if (pickMode === 'construction' && constructionGizmo.overFinish(event.clientX, event.clientY)) return;
 		if (beginArrowDrag(event, ndc)) {
 			event.stopPropagation();
 			event.preventDefault();
@@ -5111,7 +5218,7 @@ export function createViewport(
 			syncPieces();
 		}
 		if (!picksEdges(mode) && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'axis' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
-		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
+		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && mode !== 'sweepPath' && mode !== 'patternPath' && patternHoveredConstruction !== undefined) {
 			patternHoveredConstruction = undefined;
 			constructionGizmo.setMarkers([]);
 		}
@@ -5479,6 +5586,13 @@ export function createViewport(
 	function setPathEdgesFirst(first: boolean): void {
 		if (pathEdgesFirst === first) return;
 		pathEdgesFirst = first;
+		scheduleHover();
+	}
+
+	/** Whether the path being picked may go along splines of the construction. */
+	function setPathSplines(allowed: boolean): void {
+		if (pathSplines === allowed) return;
+		pathSplines = allowed;
 		scheduleHover();
 	}
 
@@ -6159,8 +6273,8 @@ export function createViewport(
 
 	function setConstruction(items: readonly ConstructionDisplay[], preview: ConstructionPreview | undefined, mode: ConstructionViewportPickMode | undefined,
 		references: ConstructionSelection | undefined, excluded: ReadonlySet<number>, onPick: (input: ConstructionViewportInput) => void,
-		onAngle: (index: number, angle: number) => void, placementPlane?: SketchPlane): void {
-		const active = items.length > 0 || Boolean(preview || mode || references);
+		onAngle: (index: number, angle: number) => void, placementPlane?: SketchPlane, spline?: SplineDrawing): void {
+		const active = items.length > 0 || Boolean(preview || mode || references || spline);
 		if (!active && !hasConstruction) return;
 		hasConstruction = active;
 		if (constructionMode !== mode) {
@@ -6178,6 +6292,9 @@ export function createViewport(
 		syncGizmoSelectedPoints();
 		constructionGizmo.setItems(items);
 		constructionGizmo.setPreview(preview?.geometry, preview?.handle, onAngle);
+		splineDrawing = spline;
+		constructionGizmo.setSpline(spline);
+		splineHandleGizmo.update(spline?.handle);
 		constructionPath = preview?.path?.curve;
 		syncPathSnaps(mode === 'path' ? constructionPath : undefined);
 		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && picksPlanes(mode));
@@ -6190,6 +6307,12 @@ export function createViewport(
 		}
 		render();
 		scheduleHover();
+	}
+
+	/** Marks a point of the drawn spline, as when the pointer is over its row in the panel. */
+	function markFitPoint(index: number | undefined): void {
+		constructionGizmo.setHoveredFitPoint(index);
+		render();
 	}
 
 	function syncPathSnaps(path: Path | undefined): void {
@@ -6408,5 +6531,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, look, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setFlatPreview, setNestPreview, markBend, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFlangeGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, markFitPoint, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, look, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setFlatPreview, setNestPreview, markBend, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFlangeGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setPathSplines, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

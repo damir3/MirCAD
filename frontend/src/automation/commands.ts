@@ -7,6 +7,7 @@ import { bomReport } from './bomReport';
 import { checkInterference, checkSeams, type CheckHost, type CheckSource } from './check';
 import { checkVersion, editDocument } from './documentEdit';
 import { documentReport, type DocumentSource, type PartSource } from './documentReport';
+import { splineReports } from './constructionGeometry';
 import { exportModel, newDocument, openFile, saveCopy, type FileHost } from './fileCommands';
 import { findGeometry, referenceBounds } from './geometryQuery';
 import { MeshReader } from './meshReader';
@@ -714,7 +715,11 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const source = partSource(part ?? document.activePart);
 			const wanted = new Set(include);
 			const placed = wanted.has('assembly') && document.assembly ? await settled() : undefined;
-			const report = documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed, wanted.has('references') ? await references(source) : []);
+			const geometry = wanted.has('bodies') ? await built(source) : undefined;
+			const splines = geometry && wanted.has('construction') ? await within(splineReports({
+				project: source.project, geometry: async () => geometry, sketch: id => host.placeSketch(source.project, source.marker, id),
+			}), timeout, `${source.name} is still building. Try again later.`) : undefined;
+			const report = documentReport(document, source, geometry, wanted, items, placed, wanted.has('references') ? await references(source) : [], splines);
 			return wanted.has('bom') ? { ...report, bom: await bomReport(host, document, partSource, built) } : report;
 		},
 		findGeometry: async params => {

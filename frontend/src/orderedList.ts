@@ -8,6 +8,9 @@ export interface OrderedItem {
 	controls?: readonly HTMLElement[];
 	/** The pointer is over the item, or has left it. */
 	onHover?: (over: boolean) => void;
+	/** A click on the item's name. */
+	onSelect?: () => void;
+	selected?: boolean;
 }
 
 export interface OrderedListActions {
@@ -33,9 +36,10 @@ function action(text: string, title: string, label: string, run: () => void, blo
 export function renderOrderedList(list: HTMLOListElement, items: readonly OrderedItem[], { noun, move, remove }: OrderedListActions): void {
 	list.hidden = items.length === 0;
 	let dragged: number | undefined;
-	list.replaceChildren(...items.map(({ label: text, number, controls = [], onHover }, index) => {
+	list.replaceChildren(...items.map(({ label: text, number, controls = [], onHover, onSelect, selected = false }, index) => {
 		const row = document.createElement('li');
 		row.className = 'mircad-ordered-item';
+		row.classList.toggle('is-selected', selected);
 		if (move) {
 			row.draggable = items.length > 1;
 			row.addEventListener('dragstart', event => {
@@ -73,7 +77,12 @@ export function renderOrderedList(list: HTMLOListElement, items: readonly Ordere
 		badge.className = 'mircad-ordered-index';
 		badge.textContent = String(number ?? index + 1);
 
-		const label = document.createElement('span');
+		const label = document.createElement(onSelect ? 'button' : 'span');
+		if (onSelect) {
+			label.setAttribute('type', 'button');
+			label.setAttribute('aria-pressed', String(selected));
+			label.onclick = onSelect;
+		}
 		label.className = 'mircad-ordered-label';
 		label.textContent = text;
 		label.title = text;
