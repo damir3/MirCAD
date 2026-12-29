@@ -1,0 +1,46 @@
+# Example models
+
+The `.mircad` files are both the examples that MirCAD opens from its Examples submenu and the models that tests open. A new file joins the submenu by itself; `patched-panel` and `robot-arms` are left out of it in [`main.ts`](../../frontend/src/main.ts).
+
+The files themselves are the source: no script writes them. Make and change them in MirCAD, or with its [MCP server](../../mcp).
+
+[`example-files.test.ts`](../example-files.test.ts) opens every one, builds its parts, and checks that joints hold the same places and that bodies keep their sizes. After adding a model or changing one on purpose, write the sizes anew and look at the difference in [`example-sizes.json`](../example-sizes.json):
+
+```bash
+UPDATE_EXAMPLE_SIZES=1 npm test
+```
+
+## Mechanisms
+
+| File | What it shows |
+| --- | --- |
+| `engine` | A crankshaft with connecting rods and pistons that slide in a block. |
+| `excavator` | An excavator's boom, dipper arm and bucket, moved by three hydraulic cylinders. |
+| `four-bar` | A crank and rocker, a closed loop of four revolute joints. Animate "Drive": the crank turns all the way round while the rocker swings. |
+| `gear-train` | Three gears in mesh and a rack, turned together by motion links. Animate "Drive". |
+| `gearbox` | Two shafts and a pair of gears between plates, held by screws, with an exploded view. |
+| `hinged-box` | A box whose lid turns on two hinges. |
+| `robot-arms` | Seven arms of 10 parts and 50 components, to measure the speed of Assembly with. |
+| `scissor-lift` | A platform on three tiers of crossed arms, with sliders at one side. |
+| `slotted-lever` | A crank whose pin runs in the slot of a lever, with a pin-slot joint. |
+| `stewart` | A platform on six legs that change their length, with ball joints. |
+| `strut-lid` | A lid held by two struts, whose rods slide in their tubes. |
+| `vise` | A vise whose screw moves the jaw: a motion link gives the lead, and a planar joint keeps the workpiece on the bed. |
+
+## Sheet metal
+
+| File | What it shows |
+| --- | --- |
+| `sheet-metal-box` | An enclosure with flanges, hems and cuts across the bends, driven by parameters. |
+| `sheet-metal-holder` | A tool holder from a contour flange, with a bend, a hem and a pattern of holes. |
+
+## Surfaces and solids
+
+| File | What it shows |
+| --- | --- |
+| `mouse` | Walls, a crown and the ground plane that enclose a solid. |
+| `patched-panel` | One hole three times, patched to touch, to be tangent and to keep the curvature. |
+| `usb-cable` | A cable coiled along a spline in space between two plugs, which parameters place. |
+| `vase` | A revolved surface and a flat patch, stitched and thickened into a solid. |
+
+`half-cap.step` is not an example: a test imports it.

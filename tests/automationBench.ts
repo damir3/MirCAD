@@ -133,13 +133,13 @@ export function setup(list: Feature[] = [], extra: Partial<Project> = {}) {
 		},
 	});
 	const { documents, run } = document;
-	const { apply } = document.host();
+	const { apply, part, partBuild, sizes } = document.host();
 	documents.project.features = list;
 	Object.assign(documents.project, extra);
 	const version = () => document.version;
 	const edit = (operations: PartOperation[], options: object = {}, signal?: AbortSignal) =>
 		run('editPart', { expectedVersion: version(), label: 'Edit', operations, ...options }, signal) as Promise<Record<string, never>>;
-	return { documents, state, run, edit, version };
+	return { documents, state, run, edit, version, part, partBuild, sizes };
 }
 
 export type Setup = ReturnType<typeof setup>;

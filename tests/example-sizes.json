@@ -1,0 +1,506 @@
+{
+	"engine.mircad": {
+		"1 Block": {
+			"1": {
+				"volume": 628541.169
+			}
+		},
+		"2 Crankshaft": {
+			"1": {
+				"volume": 132897.073
+			}
+		},
+		"3 Connecting rod": {
+			"1": {
+				"volume": 8262.16842
+			}
+		},
+		"4 Piston": {
+			"1": {
+				"volume": 14558.1575
+			}
+		}
+	},
+	"excavator.mircad": {
+		"1 Mounting bracket": {
+			"2": {
+				"volume": 1102947.77
+			},
+			"17": {
+				"volume": 9006.50631
+			},
+			"20": {
+				"volume": 1564.71874
+			},
+			"23": {
+				"volume": 1564.71874
+			},
+			"26": {
+				"volume": 1564.71874
+			},
+			"29": {
+				"volume": 1564.71874
+			}
+		},
+		"2 Boom": {
+			"2": {
+				"volume": 1986193.25
+			}
+		},
+		"3 Dipper arm": {
+			"2": {
+				"volume": 1013386.86
+			}
+		},
+		"4 Bucket": {
+			"2": {
+				"volume": 1201210.27
+			},
+			"26": {
+				"volume": 11074.8898
+			},
+			"32": {
+				"volume": 11074.8898
+			},
+			"38": {
+				"volume": 11074.8898
+			},
+			"44": {
+				"volume": 11074.8898
+			},
+			"50": {
+				"volume": 11074.8898
+			}
+		},
+		"5 Bucket rocker": {
+			"2": {
+				"volume": 28894.1928
+			}
+		},
+		"6 Bucket link": {
+			"2": {
+				"volume": 20460.1206
+			}
+		},
+		"7 Lift cylinder": {
+			"1": {
+				"volume": 88776.1063
+			}
+		},
+		"8 Lift piston": {
+			"1": {
+				"volume": 52863.1488
+			}
+		},
+		"9 Crowd cylinder": {
+			"1": {
+				"volume": 103977.276
+			}
+		},
+		"10 Crowd piston": {
+			"1": {
+				"volume": 61726.3042
+			}
+		},
+		"11 Curl cylinder": {
+			"1": {
+				"volume": 62756.5758
+			}
+		},
+		"12 Curl piston": {
+			"1": {
+				"volume": 35928.3404
+			}
+		},
+		"13 Pin Ø20 × 126": {
+			"1": {
+				"volume": 21115.9794
+			}
+		},
+		"14 Pin Ø20 × 92": {
+			"1": {
+				"volume": 15724.2681
+			}
+		},
+		"15 Pin Ø18 × 92": {
+			"1": {
+				"volume": 12748.6537
+			}
+		},
+		"16 Pin Ø18 × 66": {
+			"1": {
+				"volume": 9437.74881
+			}
+		},
+		"17 Pin Ø18 × 56": {
+			"1": {
+				"volume": 8164.32386
+			}
+		},
+		"18 Pin Ø18 × 80": {
+			"1": {
+				"volume": 11220.5437
+			}
+		},
+		"19 Pin Ø14 × 56": {
+			"1": {
+				"volume": 5036.80555
+			}
+		},
+		"20 Pin Ø14 × 84": {
+			"1": {
+				"volume": 7140.42384
+			}
+		}
+	},
+	"four-bar.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 499514.159
+			}
+		},
+		"2 Crank": {
+			"1": {
+				"volume": 3659.11498
+			}
+		},
+		"3 Coupler": {
+			"1": {
+				"volume": 9318.58401
+			}
+		},
+		"4 Rocker": {
+			"1": {
+				"volume": 6539.11498
+			}
+		}
+	},
+	"gear-train.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 234194.35
+			}
+		},
+		"2 Drive gear": {
+			"1": {
+				"volume": 11568.5408
+			}
+		},
+		"3 Idler gear": {
+			"1": {
+				"volume": 26968.9392
+			}
+		},
+		"4 Output gear": {
+			"1": {
+				"volume": 3491.07959
+			}
+		},
+		"5 Rack": {
+			"1": {
+				"volume": 10513.6408
+			}
+		}
+	},
+	"gearbox.mircad": {
+		"1 Plate": {
+			"1": {
+				"volume": 167550.498
+			}
+		},
+		"2 Spacer": {
+			"1": {
+				"volume": 4065.97488
+			}
+		},
+		"3 Bearing": {
+			"1": {
+				"volume": 2100.09971
+			}
+		},
+		"4 Screw M5": {
+			"1": {
+				"volume": 560.18524
+			}
+		},
+		"5 Input shaft": {
+			"1": {
+				"volume": 5880.0933
+			}
+		},
+		"6 Output shaft": {
+			"1": {
+				"volume": 5071.80407
+			}
+		},
+		"7 Gear 20": {
+			"1": {
+				"volume": 13677.7017
+			}
+		},
+		"8 Gear 40": {
+			"1": {
+				"volume": 49323.7411
+			}
+		}
+	},
+	"hinged-box.mircad": {
+		"1 Box": {
+			"1": {
+				"volume": 21451.0263
+			}
+		},
+		"2 Lid": {
+			"1": {
+				"volume": 8986.99902
+			}
+		},
+		"3 Hinge": {
+			"1": {
+				"volume": 696.168033
+			}
+		}
+	},
+	"mouse.mircad": {
+		"1 Mouse": {
+			"6": {
+				"volume": 210107.381
+			}
+		}
+	},
+	"patched-panel.mircad": {
+		"1 Panel": {
+			"3": {
+				"area": 11153.3894
+			}
+		}
+	},
+	"robot-arms.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 1260000
+			}
+		},
+		"2 Column S": {
+			"1": {
+				"volume": 53170.3507
+			}
+		},
+		"3 Column M": {
+			"1": {
+				"volume": 74376.1012
+			}
+		},
+		"4 Column L": {
+			"1": {
+				"volume": 95581.8516
+			}
+		},
+		"5 Turntable": {
+			"1": {
+				"volume": 26266.4543
+			}
+		},
+		"6 Upper arm": {
+			"1": {
+				"volume": 37239.9574
+			}
+		},
+		"7 Forearm": {
+			"1": {
+				"volume": 14908.1561
+			}
+		},
+		"8 Wrist": {
+			"1": {
+				"volume": 8507.25612
+			}
+		},
+		"9 Finger L": {
+			"1": {
+				"volume": 492
+			}
+		},
+		"10 Finger R": {
+			"1": {
+				"volume": 492
+			}
+		}
+	},
+	"scissor-lift.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 352892.672
+			}
+		},
+		"2 Outer arm": {
+			"1": {
+				"volume": 50602.9512
+			}
+		},
+		"3 Inner arm": {
+			"1": {
+				"volume": 44911.3906
+			}
+		},
+		"4 Platform": {
+			"1": {
+				"volume": 279598.988
+			}
+		},
+		"5 Base slider": {
+			"1": {
+				"volume": 42577.8406
+			}
+		},
+		"6 Top slider": {
+			"1": {
+				"volume": 37038.5844
+			}
+		}
+	},
+	"sheet-metal-box.mircad": {
+		"1 Enclosure": {
+			"2": {
+				"volume": 38964.5624
+			},
+			"12": {
+				"volume": 38758.1076
+			}
+		}
+	},
+	"sheet-metal-holder.mircad": {
+		"1 Tool holder": {
+			"2": {
+				"volume": 38298.0767
+			},
+			"11": {
+				"volume": 38108.9214
+			}
+		}
+	},
+	"slotted-lever.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 197375.893
+			}
+		},
+		"2 Crank": {
+			"1": {
+				"volume": 27296.5446
+			}
+		},
+		"3 Slotted lever": {
+			"1": {
+				"volume": 14221.6892
+			}
+		}
+	},
+	"stewart.mircad": {
+		"1 Base": {
+			"1": {
+				"volume": 787424.931
+			}
+		},
+		"2 Platform": {
+			"1": {
+				"volume": 377316.116
+			}
+		},
+		"3 Leg tube": {
+			"1": {
+				"volume": 21701.9377
+			}
+		},
+		"4 Leg rod": {
+			"1": {
+				"volume": 13433.5172
+			}
+		}
+	},
+	"strut-lid.mircad": {
+		"1 Box": {
+			"1": {
+				"volume": 2745772.28
+			}
+		},
+		"2 Lid": {
+			"1": {
+				"volume": 1049333.8
+			}
+		},
+		"3 Strut tube": {
+			"1": {
+				"volume": 22157.0286
+			}
+		},
+		"4 Strut rod": {
+			"1": {
+				"volume": 9873.16491
+			}
+		}
+	},
+	"usb-cable.mircad": {
+		"1 USB Cable": {
+			"1": {
+				"volume": 229.249839
+			},
+			"6": {
+				"volume": 312.912
+			},
+			"7": {
+				"volume": 2679.81174
+			},
+			"10": {
+				"volume": 239.295112
+			},
+			"11": {
+				"volume": 43.6817443
+			},
+			"14": {
+				"volume": 25.172
+			},
+			"15": {
+				"volume": 1420.99139
+			},
+			"18": {
+				"volume": 190.589954
+			},
+			"20": {
+				"volume": 14021.4701
+			}
+		}
+	},
+	"vase.mircad": {
+		"1 Vase": {
+			"3": {
+				"area": 27169.9664
+			},
+			"6": {
+				"volume": 52311.4652
+			}
+		}
+	},
+	"vise.mircad": {
+		"1 Vise body": {
+			"1": {
+				"volume": 277520.821
+			}
+		},
+		"2 Lead screw": {
+			"1": {
+				"volume": 15397.0978
+			}
+		},
+		"3 Moving jaw": {
+			"1": {
+				"volume": 75099.016
+			}
+		},
+		"4 Workpiece": {
+			"1": {
+				"volume": 46768.1421
+			}
+		}
+	}
+}
