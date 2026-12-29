@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
+use solidcore::offset::offset_executive::p2::{OffsetOptions, ShellOptions};
+use solidcore::offset::thin_features::shell_brep;
+use solidcore::prism::shell::routes_taken;
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
-use solidcore_ops::offset::{offset_faces, offset_sheet, shell};
+use solidcore_ops::offset::{self, offset_faces, offset_sheet};
 use solidcore_ops::tangent::tangent_face_chain_ordered;
-use solidcore_ops::{Body, Order};
+use solidcore_ops::{Body, CheckLevel, Order};
 use solidcore_record::brep::Brep;
 
-use crate::model::at;
+use crate::model::{at, new_kernel};
 use crate::pull::PullFrame;
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -128,6 +131,38 @@ pub(crate) fn hollow(
         #[cfg(any(test, target_arch = "wasm32"))]
         opened,
     })
+}
+
+/// Hollows `body` with walls of `thickness`, inward if negative.
+///
+/// The kernel makes the shell of a plain prism in a faster way that lists the new faces in
+/// another order. Their names hold their places in the list, so sketches and holes on the walls of
+/// saved documents would move to other walls: such a shell is made again the way of all others.
+fn shell(body: &Body, order: &Order, open: &[usize], thickness: f64) -> solidcore_ops::Result<()> {
+    let (plain, plain_order) = body.copy_with_order(order)?;
+    let before = routes_taken();
+    offset::shell(body, order, open, thickness)?;
+    if routes_taken() == before {
+        return Ok(());
+    }
+    let open: Vec<_> = open.iter().map(|&face| plain_order.faces[face]).collect();
+    let options = ShellOptions {
+        offset: OffsetOptions {
+            distance: thickness,
+            extend_convex_edges: true,
+            merge_results: true,
+        },
+        create_offset_solid: true,
+        merge_sheet_side_walls: true,
+    };
+    let made = shell_brep(&mut new_kernel(), &plain.lock(), options, &open);
+    if let Ok(made) = made.map(Body::new)
+        && made.is_manifold_solid()?
+        && made.check(CheckLevel::All)?.is_valid()
+    {
+        std::mem::swap(&mut *body.lock(), &mut *made.lock());
+    }
+    Ok(())
 }
 
 fn shell_both(

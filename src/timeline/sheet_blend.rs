@@ -225,7 +225,7 @@ fn openings(record: &Brep) -> Result<Option<Vec<Vec<SweepCurve>>>, String> {
 /// The curves of an edge, from its end to its start if `back`.
 fn pieces(record: &Brep, edge: usize, back: bool) -> Result<Vec<SweepCurve>, String> {
     let edge = &record.edges[edge];
-    let curve = edge.nurbs.as_ref().unwrap_or(&edge.curve);
+    let curve = edge.nurbs.as_deref().unwrap_or(&edge.curve);
     let mut pieces =
         SweepCurve::from_record(curve, edge.interval).map_err(at("Read an open edge"))?;
     if back {

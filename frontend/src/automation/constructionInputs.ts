@@ -1,3 +1,4 @@
+import { faceIndex } from '../modelInputs';
 import { constructionModes, pathExtent, type ConstructionDefinition, type ConstructionInput, type ConstructionMode } from '../construction';
 import { meshPlaneForms } from './meshPlaces';
 import { axisForms, planeForms, pointForms, type Places } from './places';
@@ -45,7 +46,7 @@ async function planeOrRound(places: Places, refs: References, value: unknown, wh
 	if (input.kind !== 'face') return input;
 	const { body, face } = await refs.face(places.inner('face', value as Fields), what);
 	const { faceKeys, roundSurfaces } = await refs.shape(body);
-	return roundSurfaces?.[faceKeys.findIndex(key => key?.feature === face.feature && key.role === face.role)] ? { kind: 'faceAxis', face } : input;
+	return roundSurfaces?.[faceIndex({ faceKeys }, face)] ? { kind: 'faceAxis', face } : input;
 }
 
 async function roundFace(refs: References, input: Fields): Promise<ConstructionInput> {

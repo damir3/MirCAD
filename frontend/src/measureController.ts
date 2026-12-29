@@ -2,8 +2,8 @@ import { button } from './dom';
 import { placedPoint } from './meshReference';
 import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtocol';
 import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
-import { sameEdge, type BodyPick } from './modelProtocol';
-import { faceIndices, sameFace } from './modelInputs';
+import { sameFace, sameEdge, type BodyPick } from './modelProtocol';
+import { faceIndices } from './modelInputs';
 import { partBodyMaterials } from './bodySources';
 import type { WorkspaceBindings } from './workspaceBindings';
 

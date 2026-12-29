@@ -6,9 +6,13 @@ use solidcore_record::brep::Surface;
 use solidcore_record::{Loop2, Region2, Seg2, Vec2, Vec3};
 
 use super::{new_solid, rectangle};
+use crate::chamfer::{ChamferCornerType, ChamferParameters};
 use crate::timeline::math::{dot, magnitude};
 use crate::timeline::profile::{CircularSide, CurveSide, Side, profile_line_sides};
-use crate::timeline::steps::{ExtrusionExtents, ExtrusionStep, FaceKey, Operation, Step};
+use crate::timeline::steps::{
+    Beside, ChamferStep, EdgeKey, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FacePlace,
+    FilletEdge, Operation, PullStep, Step,
+};
 use crate::timeline::{ModelBody, Part};
 
 const RECTANGLE: [&str; 4] = ["Line-1", "Line-2", "Line-3", "Line-4"];
@@ -17,6 +21,7 @@ fn key(feature: u32, role: &str) -> FaceKey {
     FaceKey {
         feature,
         role: role.into(),
+        place: Default::default(),
     }
 }
 
@@ -612,4 +617,143 @@ fn round_walls_of_primitives_are_named() {
         record.faces[wall].surface,
         Surface::Cylinder { .. }
     ));
+}
+
+/// A plate, its top edges over the given sides chamfered, and a copy of it beside, whose faces only
+/// numbers name.
+fn copied(chamfered: &[&str]) -> Vec<Step> {
+    let mut steps = vec![plate(rectangle(0.0, 0.0, 60.0, 40.0), &RECTANGLE, vec![])];
+    if !chamfered.is_empty() {
+        steps.push(Step::Chamfer(ChamferStep {
+            id: 3,
+            edges: chamfered
+                .iter()
+                .map(|line| {
+                    let mut faces = [key(1, "end"), key(1, &format!("side:{line}"))];
+                    faces.sort();
+                    FilletEdge {
+                        body: 1,
+                        edge: EdgeKey::Faces { faces },
+                    }
+                })
+                .collect(),
+            parameters: ChamferParameters::EqualDistance { distance: 2.0 },
+            tangent_chain: false,
+            corner_type: ChamferCornerType::Miter,
+        }));
+    }
+    let copy = serde_json::json!({
+        "kind": "move", "id": 2, "object": "bodies", "bodies": [1], "faces": [], "pivot": [0, 0, 0],
+        "translation": [100, 0, 0], "rotation": [0, 0, 0], "createCopy": true,
+    });
+    steps.push(serde_json::from_value(copy).unwrap());
+    steps
+}
+
+fn copy_of(part: &Part) -> &ModelBody {
+    part.bodies.iter().find(|body| body.id != 1).unwrap()
+}
+
+/// The names of the copy's faces, with their places.
+fn copy_faces(part: &Part) -> Vec<FaceKey> {
+    let body = copy_of(part);
+    let (record, _) = body.solid.body.to_record().unwrap();
+    let names = body.placed_face_keys(&record);
+    names.into_iter().map(Option::unwrap).collect()
+}
+
+fn placed(name: &FaceKey) -> &FacePlace {
+    name.place.0.as_ref().unwrap()
+}
+
+#[test]
+fn a_numbered_face_is_found_where_it_was_when_its_topology_is_no_longer_made() {
+    let part = Part::build(copied(&[])).unwrap();
+    let body = copy_of(&part);
+    let faces = copy_faces(&part);
+    let [a, b] = [&faces[0], &faces[1]];
+    let kind = a.role.strip_suffix(":0").unwrap();
+    let missing = format!("{kind}:99");
+    let from = |role: &str, topology: &str, middle: [f64; 3]| {
+        let mut name = key(2, role);
+        name.place = Beside(Some(FacePlace {
+            topology: topology.into(),
+            middle,
+        }));
+        body.face_index(&name)
+    };
+    let (made, other) = (placed(a).topology.as_str(), "0123456789abcdef");
+    let [here, there] = [placed(a).middle, placed(b).middle];
+    // The number holds in its topology, wherever the face has gone since.
+    assert_eq!(from(&a.role, made, there), Some(0));
+    assert_eq!(from(&missing, made, here), None);
+    // In another one, the number is that of another face or of none.
+    assert_eq!(from(&a.role, other, there), Some(1));
+    assert_eq!(from(&missing, other, here), Some(0));
+    // No face of the kind is there, so the name is all there is.
+    let away = [here[0], here[1], here[2] + 0.01];
+    assert_eq!(from(&a.role, other, away), Some(0));
+    assert_eq!(from(&missing, other, away), None);
+    assert_eq!(from("copy:7:face:99", other, here), None);
+    // A name without a place, as in an older file.
+    assert_eq!(body.face_index(&key(2, &a.role)), Some(0));
+    assert_eq!(body.face_index(&key(2, &missing)), None);
+}
+
+#[test]
+fn an_operation_keeps_its_numbered_face_when_the_body_gets_more_faces() {
+    let before = copy_faces(&Part::build(copied(&[])).unwrap());
+    let after = Part::build(copied(&["Line-1", "Line-3"])).unwrap();
+    let names = copy_faces(&after);
+    // The chamfers leave the bottom and its edges where they were.
+    let bottom = before
+        .iter()
+        .find(|name| placed(name).middle[2].abs() < 1e-9)
+        .unwrap();
+    let index = copy_of(&after).face_index(bottom).unwrap();
+    let [found, middle] = [placed(&names[index]).middle, placed(bottom).middle];
+    assert!(magnitude(Vec3::from(found) - Vec3::from(middle)) < 1e-9);
+    // Under any other number, an operation takes the same face.
+    let body = copy_of(&after);
+    let id = body.id;
+    let pulled = |number: usize| {
+        let (kind, _) = bottom.role.rsplit_once(':').unwrap();
+        let mut face = bottom.clone();
+        face.role = format!("{kind}:{number}");
+        let mut steps = copied(&["Line-1", "Line-3"]);
+        steps.push(Step::Pull(PullStep {
+            id: 4,
+            faces: vec![FacePick { body: id, face }],
+            distance: 0.5,
+        }));
+        let part = Part::build(steps).unwrap();
+        copy_of(&part).solid.volume().unwrap()
+    };
+    let expected = body.solid.volume().unwrap() + 60.0 * 40.0 * 0.5;
+    for number in 0..names.len() {
+        assert!((pulled(number) - expected).abs() < 1e-6, "{number}");
+    }
+}
+
+#[test]
+fn the_place_of_a_face_is_no_part_of_its_name() {
+    let plain = key(2, "axis:plane:7");
+    let mut placed = plain.clone();
+    placed.place = Beside(Some(FacePlace {
+        topology: "0123456789abcdef".into(),
+        middle: [1.0, 2.5, -3.0],
+    }));
+    assert_eq!(plain, placed);
+    assert!(std::collections::HashSet::from([plain.clone()]).contains(&placed));
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"feature":2,"role":"axis:plane:7"}"#
+    );
+    let text = serde_json::to_string(&placed).unwrap();
+    assert_eq!(
+        text,
+        r#"{"feature":2,"role":"axis:plane:7","place":{"topology":"0123456789abcdef","middle":[1.0,2.5,-3.0]}}"#
+    );
+    let read: FaceKey = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.place.0.unwrap().middle, [1.0, 2.5, -3.0]);
 }

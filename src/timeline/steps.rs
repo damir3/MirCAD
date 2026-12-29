@@ -1,5 +1,8 @@
 //! The steps a timeline is made of, and the keys they use to refer to geometry.
 
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use solidcore_record::{Plane, Region2, Seg2, Vec3};
 
@@ -29,6 +32,8 @@ use super::profile::{CircularSide, CurveSide, Side};
 pub struct FaceKey {
     pub feature: u32,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Beside::is_unknown")]
+    pub place: Beside<FacePlace>,
 }
 
 /// An edge, identified by its adjacent faces, by its face and its place on it where only one
@@ -47,7 +52,62 @@ pub enum EdgeKey {
         feature: u32,
         signature: String,
         index: usize,
+        /// Where the middle of the edge was when it was named, in its part. It finds the edge
+        /// again when another version of the kernel lists the topology of the same shape in
+        /// another order (see `edge_key_index`).
+        #[serde(default, skip_serializing_if = "Beside::is_unknown")]
+        middle: Beside<[f64; 3]>,
     },
+}
+
+/// What is kept beside a name and is no part of it: names are equal whatever it is.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Beside<T>(pub Option<T>);
+
+/// What a face named by its number was when it was named: the topology it was counted in, and the
+/// mean of the middles of its edges, in its part. They find the face again when that topology is
+/// no longer made (see `ModelBody::find_face`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FacePlace {
+    pub topology: String,
+    pub middle: [f64; 3],
+}
+
+impl<T> Beside<T> {
+    fn is_unknown(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl<T> Default for Beside<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> PartialEq for Beside<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> Eq for Beside<T> {}
+
+impl<T> PartialOrd for Beside<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for Beside<T> {
+    fn cmp(&self, _: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl<T> Hash for Beside<T> {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 #[derive(Clone, Deserialize)]

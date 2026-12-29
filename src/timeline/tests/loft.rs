@@ -28,11 +28,13 @@ fn loft_two_rectangles_and_three_smooth_sections() {
         == FaceKey {
             feature: 1,
             role: "start".into(),
+            place: Default::default()
         }));
     assert!(body.faces.iter().flatten().any(|f| f.key
         == FaceKey {
             feature: 1,
             role: "end".into(),
+            place: Default::default()
         }));
 
     // 3-section smooth loft: square -> larger circle -> smaller square
@@ -53,7 +55,9 @@ fn loft_two_rectangles_and_three_smooth_sections() {
     .unwrap();
     let smooth_body = smooth.body(1).unwrap();
     assert!(smooth_body.solid.body.is_manifold_solid().unwrap());
-    assert!(smooth_body.solid.volume().unwrap() > 4000.0);
+    // The shape of a saved loft must not change with the kernel.
+    let volume = smooth_body.solid.volume().unwrap();
+    assert!((volume - 7222.805).abs() < 1e-2, "volume={volume}");
     assert!(!smooth_body.solid.mesh().unwrap().triangles.is_empty());
 }
 
@@ -191,6 +195,7 @@ fn loft_supports_join_cut_intersect_and_face_profiles() {
                     face: FaceKey {
                         feature: 1,
                         role: "end".into(),
+                        place: Default::default(),
                     },
                 },
                 loft_sketch_profile(25.0, rectangle(-5.0, -5.0, 10.0, 10.0)),

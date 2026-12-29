@@ -22,6 +22,7 @@ fn extrudes_offset_datum_planes_and_keeps_their_caps_as_sketch_supports() {
     let end = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     for (axis, z_up, normal, inside) in [
         (DatumAxis::Xy, false, Vec3::Z, Vec3::new(3.0, 4.0, 0.0)),
@@ -88,6 +89,7 @@ fn joins_and_cuts_on_stable_caps_after_base_depth_changes() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     for depth in [12.0, 20.0] {
         let steps = vec![
@@ -202,7 +204,8 @@ fn extrudes_disjoint_regions_and_intersects_each_tool_with_the_target() {
         assert_eq!(
             part.projection(&FaceKey {
                 feature: 2,
-                role: role.into()
+                role: role.into(),
+                place: Default::default()
             })
             .unwrap()
             .len(),
@@ -381,6 +384,7 @@ fn extrudes_both_sides_of_the_offset_profile_plane() {
             let key = FaceKey {
                 feature: 1,
                 role: role.into(),
+                place: Default::default(),
             };
             assert!((part.face_projection(&key).unwrap().frame.origin.z - z).abs() < 1e-7);
         }
@@ -426,6 +430,7 @@ fn extrudes_a_spline_profile_with_taper() {
             .face_projection(&FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             })
             .unwrap();
         let cap_height = if reverse { -5.0 } else { 5.0 };
@@ -447,6 +452,7 @@ fn extrudes_a_body_face_directly_with_taper() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let part = Part::build(vec![
         new_solid(1, profile, 12.0),
@@ -558,6 +564,7 @@ fn extrudes_multiple_profiles_in_one_operation() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let part = Part::build(vec![
         new_solid(1, rectangle(0.0, 0.0, 60.0, 40.0), 10.0),
@@ -761,6 +768,7 @@ fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
         .face_projection(&FaceKey {
             feature: 1,
             role: "end".into(),
+            place: Default::default(),
         })
         .unwrap();
     let expected_origin = tilted_plane.origin + tilted_normal * 10.0;
@@ -952,6 +960,7 @@ fn extrudes_intersect_with_target_body() {
             support: Some(FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             }),
             plane: None,
             profile: Some(rectangle(5.0, 5.0, 10.0, 10.0)),

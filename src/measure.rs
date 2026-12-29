@@ -653,6 +653,7 @@ mod tests {
             face: FaceKey {
                 feature: body as u32,
                 role: role.into(),
+                place: Default::default(),
             },
         }
     }

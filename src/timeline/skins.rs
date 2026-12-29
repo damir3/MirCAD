@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use solidcore_ops::Body;
-use solidcore_ops::sweep::{Curve as SweepCurve, Ends, SweepFrame, loft_sheet, sweep_placed};
+use solidcore_ops::sweep::{
+    Curve as SweepCurve, Ends, LoftLeave, SweepFrame, loft_sheet_leaving, sweep_placed,
+};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep, Loop};
 
@@ -75,7 +77,9 @@ impl Part {
             .map(|section| section.iter().map(|side| side.curve.clone()).collect())
             .collect();
         let degree = (curves.len() - 1).min(3) as u32;
-        let (body, _) = loft_sheet(&curves, degree).map_err(at("Loft profiles"))?;
+        // Spaced the way saved lofts were made; the other spacing changes their shape.
+        let (body, _) = loft_sheet_leaving(&curves, degree, [LoftLeave::default(); 2], true)
+            .map_err(at("Loft profiles"))?;
         if !is_surface(&body)? {
             return Err("These profiles close into a solid. Loft them in Model.".into());
         }

@@ -1,6 +1,7 @@
 import { sketchSamplesAt } from '../constructionSnap';
 import { holeLocalPoint } from '../holeParameters';
-import { sketchCurves, type DisplayBody, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FaceProjection, type Point3, type PatternAxis, type CircularAxis, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
+import { faceIndices } from '../modelInputs';
+import { readFacePlace, sketchCurves, type DisplayBody, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FaceProjection, type Point3, type PatternAxis, type CircularAxis, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
 import type { PlacedSketch } from '../partBuildService';
 import { regionReference, type Feature, type MirrorFeature, type CurveRef, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
 import { outwardFlip } from '../surfaceCurves';
@@ -200,9 +201,10 @@ export class References {
 			}
 			// A face the way some operations keep it, without its body.
 			if (kind === 'face' && isFaceName(entry)) {
-				const owner = (await this.bodyList()).find(({ faceKeys }) => faceKeys.some(key => key?.feature === entry.feature && key.role === entry.role));
+				const name: FaceKey = { feature: entry.feature, role: entry.role, ...readFacePlace(entry.place) };
+				const owner = (await this.bodyList()).find(({ faceKeys }) => faceIndices({ faceKeys }, name).length);
 				if (!owner) throw new Error(`${what}: there is no such face now. Find it again with find_geometry.`);
-				picks.push({ body: owner.id, face: { feature: entry.feature, role: entry.role } });
+				picks.push({ body: owner.id, face: name });
 				continue;
 			}
 			const query = await this.filter(kind, entry, what);
@@ -257,7 +259,7 @@ export class References {
 	/** The face a sketch lies on, with its body. */
 	async sketchFace(id: number): Promise<FacePick | undefined> {
 		const support = this.model.project.sketches.find(sketch => sketch.id === id)?.support;
-		return support ? this.face({ feature: support.feature, role: support.role }) : undefined;
+		return support ? this.face({ feature: support.feature, role: support.role, ...(support.place ? { place: support.place } : {}) }) : undefined;
 	}
 
 	featureIds(value: unknown): number[] {

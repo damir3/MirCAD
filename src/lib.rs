@@ -902,9 +902,9 @@ mod browser {
                         .to_record()
                         .map_err(model::at("Read body edges"))
                         .map_err(js_error)?;
-                    let face_keys = body.face_keys();
+                    let face_keys = body.placed_face_keys(&record);
                     let faces: Vec<_> = (0..body.faces.len())
-                        .map(|index| body.named_flat_face(index))
+                        .map(|index| body.placed_flat_face(index, face_keys[index].as_ref()))
                         .collect();
                     let face_axes = body
                         .face_axes
@@ -1015,11 +1015,24 @@ mod browser {
     ) -> T {
         match progress {
             Some(callback) => {
-                let report = move |percent: u32| {
-                    // A failing listener must not stop the read.
-                    let _ = callback.call1(&JsValue::NULL, &JsValue::from(percent));
+                // The kernel wants a listener that threads can share, and a JavaScript function
+                // is not one: it stays with the thread that got it.
+                thread_local! {
+                    static LISTENER: std::cell::RefCell<Option<js_sys::Function>> =
+                        const { std::cell::RefCell::new(None) };
+                }
+                LISTENER.set(Some(callback));
+                let report = |percent: u32| {
+                    LISTENER.with_borrow(|listener| {
+                        if let Some(callback) = listener {
+                            // A failing listener must not stop the read.
+                            let _ = callback.call1(&JsValue::NULL, &JsValue::from(percent));
+                        }
+                    });
                 };
-                read(&step_import::Progress::new(&report))
+                let result = read(&step_import::Progress::new(&report));
+                LISTENER.set(None);
+                result
             }
             None => read(&step_import::Progress::none()),
         }

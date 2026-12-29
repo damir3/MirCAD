@@ -363,7 +363,7 @@ fn project_edge(
     let ends = edge
         .vertices
         .map(|vertex| project_point(frame, record.vertices[vertex as usize].point.into()));
-    let curve = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
+    let curve = solidcore_convert::curve(edge.nurbs.as_deref().unwrap_or(&edge.curve))
         .ok()
         .and_then(|curve| CurveEval::new(&curve).ok());
     let exact = || {
@@ -466,7 +466,7 @@ fn fit_edge(edge: &Edge, curve: &CurveEval, frame: &Plane) -> Option<Vec<Seg2>> 
     }
     let mut knots = vec![a];
     if let Curve::Spline { knots: all, .. } | Curve::RationalSpline { knots: all, .. } =
-        edge.nurbs.as_ref().unwrap_or(&edge.curve)
+        edge.nurbs.as_deref().unwrap_or(&edge.curve)
     {
         // Each knot can break the smoothness a cubic has inside it.
         for &knot in all {

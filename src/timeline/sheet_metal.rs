@@ -191,6 +191,7 @@ impl ModelBody {
                     let key = FaceKey {
                         feature: step.id,
                         role: format!("{edge}/{role}"),
+                        place: Default::default(),
                     };
                     let frame = matches!(role.as_str(), "wall" | "wall/back")
                         .then(|| made.wall_plane(&sites[index]));
@@ -426,7 +427,14 @@ impl ModelBody {
         for strip in &laid.strips {
             label(strip, run, &mut names, |point, normal, _| {
                 let role = laid.role(point, normal)?.into();
-                Some((FaceKey { feature, role }, None))
+                Some((
+                    FaceKey {
+                        feature,
+                        role,
+                        place: Default::default(),
+                    },
+                    None,
+                ))
             })?;
         }
         bodies.extend(laid.strips);
@@ -486,6 +494,7 @@ impl ModelBody {
                 .map(|piece| FaceKey {
                     feature: key.feature,
                     role: piece_name(&key.role, piece),
+                    place: Default::default(),
                 })
                 .find(|key| {
                     pieces == 0

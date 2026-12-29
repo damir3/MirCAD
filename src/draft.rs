@@ -126,7 +126,7 @@ fn copy_for_draft(
             .transpose()
             .map_err(at("Read draft surface"))?;
         if let Some(label @ (Surface::Cylinder { .. } | Surface::Cone { .. })) = label {
-            face.nurbs = Some(std::mem::replace(&mut face.surface, label));
+            face.nurbs = Some(std::mem::replace(&mut face.surface, label).into());
             promoted = true;
         }
     }

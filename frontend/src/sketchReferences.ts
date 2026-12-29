@@ -1,6 +1,6 @@
 import { resolveSketchPoint } from './constructionSnap';
-import { datumFrame, defaultPlane, sameFace } from './modelInputs';
-import { bodyOwner, edgeFeatures, isTopologySignature, sameEdgePick, sketchCurves } from './modelProtocol';
+import { datumFrame, defaultPlane } from './modelInputs';
+import { sameFace, bodyOwner, edgeFeatures, isTopologySignature, readEdgeMiddle, sameEdgePick, sketchCurves } from './modelProtocol';
 import type { DisplaySketch, EdgeKey, EdgePick, FaceKey, FaceProjection, ProjectionSupport, SketchPlane, SketchReferenceStep } from './modelProtocol';
 import type { Project, SketchFeature } from './project';
 import { isMeshCurveSource, type MeshCurveSource } from './sectionCurves';
@@ -31,7 +31,8 @@ function isEdge(value: unknown): value is EdgeKey {
 	if (!isRecord(value)) return false;
 	if (Array.isArray(value.faces)) return value.faces.length === 2 && value.faces.every(isFace);
 	if (value.face !== undefined) return isFace(value.face) && typeof value.border === 'string' && value.border !== '';
-	return isId(value.feature) && isTopologySignature(value.signature) && Number.isSafeInteger(value.index);
+	return isId(value.feature) && isTopologySignature(value.signature) && Number.isSafeInteger(value.index)
+		&& (value.middle === undefined || readEdgeMiddle(value.middle).middle !== undefined);
 }
 
 function isSource(value: unknown): value is SketchReferenceSource {

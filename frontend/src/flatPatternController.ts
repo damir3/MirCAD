@@ -4,7 +4,8 @@ import { download } from './browserFiles';
 import { button, element, input } from './dom';
 import { flatPatternDxf } from './flatDxf';
 import { mircadIcons } from './icons';
-import { flatPatternStep, sameFace } from './modelInputs';
+import { faceIndex, flatPatternStep } from './modelInputs';
+import { sameFace } from './modelProtocol';
 import type { BodyPick, FacePick, FlatPattern, FlatPatternStep, ModelResult } from './modelProtocol';
 import type { Feature, FlatPatternFeature } from './project';
 import { RuleField } from './ruleField';
@@ -112,7 +113,8 @@ export class FlatPatternController {
 	/** The chosen face in the model now. */
 	private faceIndex(): number {
 		const { face } = this;
-		return face ? this.workspace.modelBuild.bodies.find(body => body.id === face.body)?.faceKeys.findIndex(key => key && sameFace(key, face.face)) ?? -1 : -1;
+		const body = face && this.workspace.modelBuild.bodies.find(body => body.id === face.body);
+		return body ? faceIndex(body, face.face) : -1;
 	}
 
 	/** The operation as the panel describes it, or what it lacks. */

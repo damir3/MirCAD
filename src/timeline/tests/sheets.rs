@@ -137,6 +137,7 @@ pub(super) fn key(feature: u32, role: &str) -> FaceKey {
     FaceKey {
         feature,
         role: role.into(),
+        place: Default::default(),
     }
 }
 

@@ -1,7 +1,7 @@
 import type { MeshData } from './meshData';
 import { referenceMatrix, type MeshPlacement } from './meshReference';
 
-/** The most triangles that the kernel makes a body of, as in SolidCore's mesh reconstruction. */
+/** The most triangles that become a body, as in src/mesh_convert.rs. */
 export const maxConvertTriangles = 50_000;
 
 export interface ConvertRequest extends MeshData {

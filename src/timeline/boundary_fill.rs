@@ -83,6 +83,7 @@ impl Part {
                     FaceKey {
                         feature: step.id,
                         role,
+                        place: Default::default(),
                     },
                     *frame,
                 ));

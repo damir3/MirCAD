@@ -19,7 +19,7 @@ use crate::sweep_follow::{Laws, check_bends, has_corners, start_at_profile, swee
 
 use super::loft::loop_centroid_3d;
 use super::math::{cross, dot, magnitude, mat_compose, mat_mul_vec, rotation_mat, unit};
-use super::naming::key_index;
+use super::naming::edge_key_index;
 use super::profile::{coplanar_planes, normalize_region};
 use super::steps::{EdgeKey, SweepOrientation, SweepPathItem, SweepStep};
 use super::{BodyId, ModelBody, Part};
@@ -151,7 +151,7 @@ impl Part {
             let mut indices = Vec::with_capacity(keys.len());
             for key in &keys {
                 let index =
-                    key_index(&edge_keys, key).ok_or("The sweep path edge is unavailable.")?;
+                    edge_key_index(&edge_keys, key).ok_or("The sweep path edge is unavailable.")?;
                 if !indices.contains(&index) {
                     indices.push(index);
                 }
@@ -163,7 +163,7 @@ impl Part {
             }
             for index in indices {
                 let edge = &record.edges[index];
-                let curve = edge.nurbs.as_ref().unwrap_or(&edge.curve);
+                let curve = edge.nurbs.as_deref().unwrap_or(&edge.curve);
                 let pieces = SweepCurve::from_record(curve, edge.interval)
                     .map_err(at("Read sweep path curve"))?;
                 raw_curves.extend(pieces);

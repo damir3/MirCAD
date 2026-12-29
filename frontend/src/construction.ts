@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { bodyOwner, edgeFeatures, globalAxisDirection, isTopologySignature, readBodyId } from './modelProtocol';
+import { bodyOwner, edgeFeatures, globalAxisDirection, isTopologySignature, readBodyId, readEdgeMiddle, readFacePlace } from './modelProtocol';
 import type { DatumAxis, EdgePick, FaceKey, GlobalAxis, Point3, RoundSurface, SketchPlane } from './modelProtocol';
 import { joinPath, type Path, type PathCurve } from './pathCurve';
 import type { RegionRef } from './project';
@@ -765,7 +765,7 @@ function readVector(value: unknown): Point3 {
 function readFace(value: unknown): FaceKey {
 	const face = readObject(value);
 	if (typeof face.role !== 'string') throw new Error('Invalid construction face.');
-	return { feature: readId(face.feature), role: face.role };
+	return { feature: readId(face.feature), role: face.role, ...readFacePlace(face.place) }
 }
 
 function readDirection(value: unknown): Point3 {
@@ -831,7 +831,7 @@ function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 		}
 		if (isTopologySignature(edge.signature)
 			&& typeof edge.index === 'number' && Number.isInteger(edge.index) && edge.index >= 0 && edge.index <= 0xffffffff) {
-			return { kind: 'edge', body, edge: { feature: readId(edge.feature), signature: edge.signature, index: edge.index } };
+			return { kind: 'edge', body, edge: { feature: readId(edge.feature), signature: edge.signature, index: edge.index, ...readEdgeMiddle(edge.middle) } };
 		}
 	}
 	throw new Error('Invalid construction axis.');

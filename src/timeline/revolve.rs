@@ -295,6 +295,7 @@ impl ModelBody {
                         self.edge_faces[index] = Some(FaceKey {
                             feature,
                             role: role.clone(),
+                            place: Default::default(),
                         });
                     }
                 }
@@ -357,6 +358,7 @@ impl ModelBody {
                 self.edge_faces[index] = Some(FaceKey {
                     feature,
                     role: side.role.clone(),
+                    place: Default::default(),
                 });
             }
         }

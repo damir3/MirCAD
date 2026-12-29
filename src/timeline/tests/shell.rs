@@ -40,12 +40,14 @@ fn joins_extrusion_from_shelled_floor_with_spline_corner() {
             faces: [a, b].map(|side| FaceKey {
                 feature: 2,
                 role: format!("side:Line-{side}"),
+                place: Default::default(),
             }),
         },
     };
     let floor = FaceKey {
         feature: 5,
         role: "axis:plane:14".into(),
+        place: Default::default(),
     };
     let part = Part::build(vec![
         Step::Extrusion(base),
@@ -69,6 +71,7 @@ fn joins_extrusion_from_shelled_floor_with_spline_corner() {
             faces: vec![FaceKey {
                 feature: 2,
                 role: "end".into(),
+                place: Default::default(),
             }],
             parameters: ShellParameters {
                 direction: crate::shell::ShellDirection::Inside,

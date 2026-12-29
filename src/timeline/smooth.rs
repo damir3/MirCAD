@@ -213,7 +213,7 @@ impl Part {
         };
         let [from, to] = edge.interval;
         Ok(EdgePiece {
-            curve: edge.nurbs.as_ref().unwrap_or(&edge.curve).clone(),
+            curve: edge.nurbs.as_deref().unwrap_or(&edge.curve).clone(),
             interval: if back { [to, from] } else { [from, to] },
             beside,
         })
@@ -228,7 +228,7 @@ fn beside(record: &Brep, index: usize, back: bool) -> Result<Beside, String> {
         return Err("The face beside an edge of the patch could not be read.".into());
     };
     Ok(Beside {
-        surface: face.nurbs.as_ref().unwrap_or(&face.surface).clone(),
+        surface: face.nurbs.as_deref().unwrap_or(&face.surface).clone(),
         domain: face.domain,
         along: edges[place.position as usize].forward != back,
     })

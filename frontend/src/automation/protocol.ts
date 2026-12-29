@@ -149,11 +149,12 @@ export interface DocumentQuery {
 export interface FaceName {
 	feature: number;
 	role: string;
+	place?: { topology: string; middle: readonly [number, number, number] };
 }
 export type EdgeName =
 	| { faces: [FaceName, FaceName] }
 	| { face: FaceName; border: string }
-	| { feature: number; signature: string; index: number };
+	| { feature: number; signature: string; index: number; middle?: readonly [number, number, number] };
 
 /**
  * A face or edge by the name MirCAD keeps for it through rebuilds. `index`, its place in the body as

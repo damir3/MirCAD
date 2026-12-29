@@ -142,6 +142,7 @@ pub(super) fn oriented_surface_axis(
             } else {
                 format!("{role_prefix}:axis:{role}:{index}")
             },
+            place: Default::default(),
         },
         origin,
         direction,

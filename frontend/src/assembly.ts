@@ -1,7 +1,7 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { BodyPointReference } from './construction';
 import type { PartRecord } from './mircadDocument';
-import { isTopologySignature } from './modelProtocol';
+import { isTopologySignature, readEdgeMiddle, readFacePlace, type FaceKey } from './modelProtocol';
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -731,10 +731,10 @@ export function readFrame(value: unknown): Frame {
 	return frame;
 }
 
-function readFaceKey(value: unknown): { feature: number; role: string } {
+function readFaceKey(value: unknown): FaceKey {
 	const data = object(value);
 	if (typeof data.role !== 'string') throw new Error('Invalid joint reference.');
-	return { feature: identifier(data.feature), role: data.role };
+	return { feature: identifier(data.feature), role: data.role, ...readFacePlace(data.place) }
 }
 
 function readReference(value: unknown): BodyPointReference {
@@ -756,7 +756,7 @@ function readReference(value: unknown): BodyPointReference {
 			if (!isTopologySignature(edge.signature) || typeof edge.index !== 'number' || !Number.isSafeInteger(edge.index) || edge.index < 0) {
 				throw new Error('Invalid joint reference.');
 			}
-			return { kind: 'edgePoint', ...base, at: data.at, edge: { feature: identifier(edge.feature), signature: edge.signature, index: edge.index } };
+			return { kind: 'edgePoint', ...base, at: data.at, edge: { feature: identifier(edge.feature), signature: edge.signature, index: edge.index, ...readEdgeMiddle(edge.middle) } };
 		}
 		case 'facePoint': {
 			const triangle = data.triangle, count = data.triangleCount;

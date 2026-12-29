@@ -1,7 +1,7 @@
 //! Extend, which continues surfaces past their open edges, and Offset, which makes new surfaces
 //! at a distance from faces.
 
-use solidcore_ops::extend::{Continuation, extend_sheet};
+use solidcore_ops::extend::Continuation;
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::offset::{offset_sheet, thicken};
 use solidcore_ops::stitch::stitch;
@@ -12,10 +12,11 @@ use solidcore_record::Vec3;
 use solidcore_record::brep::Brep;
 
 use crate::model::at;
+use crate::split_body::grow_sheet;
 
 use super::combine::split_body_id;
 use super::math::magnitude;
-use super::naming::{edge_middle, finish_surface, is_open, open_edges};
+use super::naming::{edge_middle, finish_surface, is_open, open_edges, surface_plane};
 use super::sheets::{
     MISSING_SHEET_EDGE, SheetChange, TOO_BENT, closes, connected, gathered, through,
 };
@@ -176,7 +177,7 @@ impl ModelBody {
                 continue;
             }
             let (next, last) = recorded_into(body, &order, Made::Plain, || {
-                extend_sheet(body, &order, edge, step.distance, how)
+                grow_sheet(body, &order, edge, step.distance, how)
             })?;
             let history = match &done {
                 Some((_, history)) => through(history, last),
@@ -186,8 +187,27 @@ impl ModelBody {
             done = Some((next, history));
         }
         let (body, history) = done.ok_or(Error::Argument)?;
-        finish_surface(self.id, body, Some((self, &history)), step.id, &[], &[])
-            .map_err(Error::Internal)
+        let body = finish_surface(self.id, body, Some((self, &history)), step.id, &[], &[])
+            .map_err(Error::Internal)?;
+        // The kernel grows a trimmed curved face with new pieces beside the edge, which have no
+        // names that would hold when the model changes.
+        let bent = edges.iter().any(|&edge| {
+            let face = first.edges[edge].uses[0].face as usize;
+            surface_plane(&first.faces[face].surface).is_none()
+        });
+        if bent && self.names_borders()? && !body.names_borders()? {
+            return Err(Error::Unsupported("a trimmed edge of a curved surface"));
+        }
+        Ok(body)
+    }
+
+    /// Whether each open edge has the name of a border.
+    fn names_borders(&self) -> Result<bool, Error> {
+        let (record, _) = self.solid.body.to_record()?;
+        let keys = self.edge_keys(&record);
+        Ok(open_edges(&record)
+            .into_iter()
+            .all(|edge| matches!(keys[edge], Some(EdgeKey::Border { .. }))))
     }
 
     /// This surface with a wall square to it on each of `edges`.
@@ -261,7 +281,15 @@ impl ModelBody {
                     };
                     let role = format!("extend:{}:{}:{border}", own.feature, own.role);
                     let feature = step.id;
-                    Some((face, FaceKey { feature, role }, None))
+                    Some((
+                        face,
+                        FaceKey {
+                            feature,
+                            role,
+                            place: Default::default(),
+                        },
+                        None,
+                    ))
                 })
                 .collect();
             let mut strip = finish_surface(self.id, strip, None, step.id, &[], &borders)?;
@@ -310,7 +338,15 @@ impl ModelBody {
                 let role = format!("offset:{}:{}", key.feature, key.role);
                 let frame = self.planar_face(*source).map(|face| face.frame);
                 let feature = step.id;
-                Some((face, FaceKey { feature, role }, frame))
+                Some((
+                    face,
+                    FaceKey {
+                        feature,
+                        role,
+                        place: Default::default(),
+                    },
+                    frame,
+                ))
             })
             .collect();
         let mut body = finish_surface(id, body, None, step.id, &[], &borders)?;
@@ -341,8 +377,9 @@ fn refusal(error: &Error) -> String {
     match error {
         Error::TooFar {
             largest: Some(largest),
+            ..
         } => format!("The surface can be extended here by {largest:.3} mm at most."),
-        Error::TooFar { largest: None } | Error::NotExact => {
+        Error::TooFar { largest: None, .. } | Error::NotExact => {
             "The surface cannot be extended this far. Try a smaller distance.".into()
         }
         Error::NoEffect => "The distance is too small to extend this surface.".into(),

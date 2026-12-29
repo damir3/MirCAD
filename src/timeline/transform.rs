@@ -389,6 +389,7 @@ impl ModelBody {
                     let key = FaceKey {
                         feature,
                         role: format!("copy:{c}:face:{index}"),
+                        place: Default::default(),
                     };
                     oriented_face(&body, &new_order, index, key, transform_plane(old.frame))?
                 }
@@ -397,6 +398,7 @@ impl ModelBody {
                         let key = FaceKey {
                             feature,
                             role: format!("copy:{c}:face:{index}"),
+                            place: Default::default(),
                         };
                         let axis = FaceAxis {
                             key: key.clone(),
@@ -673,6 +675,7 @@ impl ModelBody {
                     let key = FaceKey {
                         feature,
                         role: format!("mirror:{copy_index}:face:{index}"),
+                        place: Default::default(),
                     };
                     oriented_face(&body, &new_order, index, key, transform_plane(old.frame))?
                 }
@@ -681,6 +684,7 @@ impl ModelBody {
                         let key = FaceKey {
                             feature,
                             role: format!("mirror:{copy_index}:face:{index}"),
+                            place: Default::default(),
                         };
                         let axis = FaceAxis {
                             key: key.clone(),

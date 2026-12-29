@@ -6,10 +6,11 @@ use crate::chamfer::{ChamferCornerType, ChamferParameters};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::timeline::Part;
 use crate::timeline::math::{dot, magnitude};
+use crate::timeline::naming::edge_key_index;
 use crate::timeline::profile::profile_line_sides;
 use crate::timeline::steps::{
-    ChamferStep, EdgeKey, ExtrusionExtents, ExtrusionStep, FacePick, FilletEdge, FilletStep,
-    Operation, PullStep, Step,
+    Beside, ChamferStep, EdgeKey, ExtrusionExtents, ExtrusionStep, FacePick, FilletEdge,
+    FilletStep, Operation, PullStep, Step,
 };
 
 use super::{new_solid, rectangle, revolution};
@@ -521,6 +522,7 @@ fn fillets_named_edges_after_dimension_changes() {
             feature: 2,
             signature: "gone".into(),
             index: 0,
+            middle: Default::default(),
         };
         let (partial, failure) = Part::replay(vec![
             build(10.0),
@@ -1233,6 +1235,87 @@ fn pulls_fillet_face_and_curved_spline_face() {
 }
 
 #[test]
+fn an_edge_named_by_a_topology_is_found_where_it_was_when_the_kernel_lists_it_otherwise() {
+    let solid = || new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0);
+    let keys = |part: &Part| {
+        let body = part.body(1).unwrap();
+        body.edge_keys(&body.solid.body.to_record().unwrap().0)
+    };
+    let first = keys(&Part::build(vec![solid()]).unwrap())
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
+    let chamfer = || {
+        Step::Chamfer(ChamferStep {
+            id: 2,
+            edges: vec![FilletEdge {
+                body: 1,
+                edge: first.clone(),
+            }],
+            parameters: ChamferParameters::EqualDistance { distance: 2.0 },
+            tangent_chain: false,
+            corner_type: ChamferCornerType::Miter,
+        })
+    };
+    let names = keys(&Part::build(vec![solid(), chamfer()]).unwrap());
+    let named = names
+        .iter()
+        .flatten()
+        .find(|key| matches!(key, EdgeKey::Topology { feature: 2, .. }))
+        .unwrap();
+    let EdgeKey::Topology {
+        signature: made,
+        index: at,
+        middle: Beside(Some(place)),
+        ..
+    } = named
+    else {
+        panic!("{named:?} has no middle");
+    };
+    let rounded = |signature: &str, index: usize, middle: Option<[f64; 3]>| {
+        let edge = EdgeKey::Topology {
+            feature: 2,
+            signature: signature.into(),
+            index,
+            middle: Beside(middle),
+        };
+        let part = Part::build(vec![
+            solid(),
+            chamfer(),
+            Step::Fillet(FilletStep {
+                id: 3,
+                edges: vec![FilletEdge { body: 1, edge }],
+                parameters: FilletParameters::Constant { radius: 0.5 },
+                tangent_chain: false,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+        ])?;
+        part.body(1)?.solid.volume()
+    };
+    let expected = rounded(made, *at, None).unwrap();
+    let other = "0123456789abcdef";
+    let found = rounded(other, at + 1, Some(*place)).unwrap();
+    assert!((found - expected).abs() < 1e-9, "{found} {expected}");
+    // Nothing tells where it was, or no edge is there now.
+    assert!(rounded(other, *at, None).is_err());
+    let [x, y, z] = *place;
+    assert!(rounded(other, *at, Some([x, y, z + 0.01])).is_err());
+    // The topology is the same, so the edge is not in it.
+    assert!(rounded(made, 999, Some(*place)).is_err());
+    // Two edges are there.
+    let twice = [names.clone(), names.clone()].concat();
+    let lost = EdgeKey::Topology {
+        feature: 2,
+        signature: other.into(),
+        index: *at,
+        middle: Beside(Some(*place)),
+    };
+    assert!(edge_key_index(&names, &lost).is_some());
+    assert_eq!(edge_key_index(&twice, &lost), None);
+}
+
+#[test]
 fn a_fillet_that_lost_some_edges_rounds_the_rest() {
     let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0)]).unwrap();
     let body = base.body(1).unwrap();
@@ -1247,6 +1330,7 @@ fn a_fillet_that_lost_some_edges_rounds_the_rest() {
         feature: 1,
         signature: "gone".into(),
         index: 0,
+        middle: Default::default(),
     };
     let fillet = |edges: Vec<EdgeKey>| {
         Step::Fillet(FilletStep {

@@ -8,14 +8,14 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-solidcore = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
-solidcore-convert = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
+solidcore = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
+solidcore-convert = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-solidcore-ops = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
-solidcore-record = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
-solidcore-step = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
-solidcore-tess = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
+solidcore-ops = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
+solidcore-record = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
+solidcore-step = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
+solidcore-tess = { git = "https://github.com/tangency-labs/solidcore.git", rev = "0fae7bcd4b94ed780f8cbd3116f0e38cc3a0f446" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.82"

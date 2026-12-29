@@ -59,11 +59,16 @@ export interface CombineStep {
 	keepTools: boolean;
 }
 
-/** An edge by the faces it runs between, an open edge by its face and its place on it, or by the topology of the operation that made it. */
+/**
+ * An edge by the faces it runs between, an open edge by its face and its place on it, or by the
+ * topology of the operation that made it. `middle` is where the middle of the last kind was: it is
+ * no part of the name, and finds the edge when another version of the kernel lists the topology in
+ * another order.
+ */
 export type EdgeKey =
 	| { faces: [FaceKey, FaceKey] }
 	| { face: FaceKey; border: string }
-	| { feature: number; signature: string; index: number };
+	| { feature: number; signature: string; index: number; middle?: Point3 };
 
 export interface EdgePick {
 	body: number;
@@ -76,7 +81,7 @@ export interface FacePick {
 }
 
 export function sameFacePick(a: FacePick, b: FacePick): boolean {
-	return a.body === b.body && a.face.feature === b.face.feature && a.face.role === b.face.role;
+	return a.body === b.body && sameFace(a.face, b.face);
 }
 
 /** Surfaces joined along the edges that meet within the tolerance. What closes becomes a solid. */
@@ -890,6 +895,38 @@ export function isIdentityScale(factors: Point3): boolean {
 	return factors.every(v => Math.abs(v - 1) < 1e-9);
 }
 
+/** How near, in mm, the middle of an edge or a face lies to where it was when it was named, as in the kernel's naming.rs. */
+const sameMiddle = 1e-3;
+
+const near = (a: Point3, b: Point3) => Math.hypot(...a.map((value, axis) => value - b[axis])) < sameMiddle;
+
+/** The kind of face a name that counts faces is of, as `axis:plane` of `axis:plane:7`. */
+function numberedKind({ role }: FaceKey): string | undefined {
+	const kind = /^((?:face|axis|copy|mirror):.*):\d+$/.exec(role)?.[1];
+	return kind?.startsWith('face:') ? 'face' : kind;
+}
+
+/** Whether two names, of different topologies, are of faces of one kind in one place. */
+export function samePlace(a: FaceKey, b: FaceKey): boolean {
+	const kind = numberedKind(a);
+	return Boolean(kind && a.place && b.place) && a.feature === b.feature && a.place!.topology !== b.place!.topology
+		&& kind === numberedKind(b) && near(a.place!.middle, b.place!.middle);
+}
+
+/** Whether two names are of one face. To find the face a name is of on a body, use `faceIndices`. */
+export function sameFace(a: FaceKey | null | undefined, b: FaceKey): boolean {
+	return Boolean(a) && ((a!.feature === b.feature && a!.role === b.role) || samePlace(a!, b));
+}
+
+/** The `place` of a face's name in a file, when it has one. */
+export function readFacePlace(value: unknown): Pick<FaceKey, 'place'> {
+	if (typeof value !== 'object' || value === null) return {};
+	const { topology, middle: at } = value as Record<string, unknown>;
+	const { middle } = readEdgeMiddle(at);
+	return isTopologySignature(topology) && middle ? { place: { topology, middle } } : {};
+}
+
+/** Whether two names are of one edge of a body. Of different topologies, those are whose edges have their middle in one place. */
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -897,7 +934,15 @@ export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('face' in a) {
 		return 'face' in b && a.border === b.border && a.face.feature === b.face.feature && a.face.role === b.face.role;
 	}
-	return 'feature' in b && a.feature === b.feature && a.signature === b.signature && a.index === b.index;
+	if (!('feature' in b) || a.feature !== b.feature) return false;
+	if (a.signature === b.signature) return a.index === b.index;
+	return Boolean(a.middle && b.middle) && near(a.middle!, b.middle!);
+}
+
+/** The `middle` of an edge's name in a file, when it has one. */
+export function readEdgeMiddle(value: unknown): { middle?: Point3 } {
+	return Array.isArray(value) && value.length === 3 && value.every(entry => typeof entry === 'number' && Number.isFinite(entry))
+		? { middle: [value[0], value[1], value[2]] } : {};
 }
 
 /** The features whose names an edge's name uses. */

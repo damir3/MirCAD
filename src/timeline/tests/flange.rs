@@ -517,7 +517,7 @@ fn along(body: &ModelBody, name: &str) -> Vec<[f64; 3]> {
         if !edge.uses.iter().any(|used| faces[used.face as usize]) {
             continue;
         }
-        let curve = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve)).unwrap();
+        let curve = solidcore_convert::curve(edge.nurbs.as_deref().unwrap_or(&edge.curve)).unwrap();
         let curve = solidcore::eval::CurveEval::new(&curve).unwrap();
         let [a, b] = edge.interval;
         points.extend((0..=32).map(|i| {

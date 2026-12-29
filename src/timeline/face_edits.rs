@@ -23,7 +23,7 @@ use crate::shell::hollow;
 
 use super::axes::surface_axis;
 use super::math::{cross, dot};
-use super::naming::{finish_body, key_index, surface_plane};
+use super::naming::{edge_key_index, finish_body, surface_plane};
 use super::steps::{
     ChamferStep, DatumPlane, EdgeKey, FaceKey, FacePick, FilletEdge, FilletStep, PullStep,
     ShellStep,
@@ -199,7 +199,7 @@ impl Part {
             let names = body.face_keys();
             let indices = faces
                 .iter()
-                .map(|face| key_index(&names, face))
+                .map(|face| body.find_face(&names, face))
                 .collect::<Option<Vec<_>>>()
                 .ok_or("A remove face is missing or ambiguous. Select it again.")?;
             let (record, _) = body
@@ -262,7 +262,7 @@ impl Part {
         let names = source.face_keys();
         let mut indices = Vec::with_capacity(step.faces.len());
         for face in &step.faces {
-            let index = key_index(&names, face).ok_or(MISSING_SHELL_FACE)?;
+            let index = source.find_face(&names, face).ok_or(MISSING_SHELL_FACE)?;
             if indices.contains(&index) {
                 return Err("A face can only be selected once.".into());
             }
@@ -304,7 +304,7 @@ impl Part {
         let names = source.face_keys();
         let mut indices = Vec::with_capacity(step.faces.len());
         for face in &step.faces {
-            let index = key_index(&names, face).ok_or(MISSING_DRAFT_FACE)?;
+            let index = source.find_face(&names, face).ok_or(MISSING_DRAFT_FACE)?;
             if indices.contains(&index) {
                 return Err("A face can only be selected once.".into());
             }
@@ -437,7 +437,7 @@ impl Part {
             let edge_keys = body.edge_keys(&record);
             let indices: Vec<usize> = keys
                 .iter()
-                .filter_map(|edge| key_index(&edge_keys, edge))
+                .filter_map(|edge| edge_key_index(&edge_keys, edge))
                 .collect();
             if indices.is_empty() {
                 continue;
@@ -466,7 +466,7 @@ impl ModelBody {
         let names = self.face_keys();
         let Some(indices) = faces
             .iter()
-            .map(|face| key_index(&names, face))
+            .map(|face| self.find_face(&names, face))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -512,7 +512,7 @@ impl ModelBody {
         let names = self.face_keys();
         let Some(indices) = faces
             .iter()
-            .map(|face| key_index(&names, face))
+            .map(|face| self.find_face(&names, face))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -575,7 +575,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let mut indices: Vec<_> = edges
             .iter()
-            .filter_map(|edge| key_index(&keys, edge))
+            .filter_map(|edge| edge_key_index(&keys, edge))
             .collect();
         let missing = edges.len() - indices.len();
         if indices.is_empty() {
@@ -614,7 +614,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let mut indices: Vec<_> = edges
             .iter()
-            .filter_map(|edge| key_index(&keys, edge))
+            .filter_map(|edge| edge_key_index(&keys, edge))
             .collect();
         let missing = edges.len() - indices.len();
         if indices.is_empty() {
@@ -652,7 +652,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let Some(mut indices) = edges
             .iter()
-            .map(|edge| key_index(&keys, edge))
+            .map(|edge| edge_key_index(&keys, edge))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);

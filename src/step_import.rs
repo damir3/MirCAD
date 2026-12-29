@@ -1,5 +1,6 @@
-use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use solidcore::geom::step_matrix::{
     IDENTITY, Matrix4, concat, frame_matrix, inverse, operator_matrix,
@@ -47,30 +48,33 @@ pub(crate) fn encode_record(solid: Brep) -> Result<Vec<u8>, String> {
 const READ_SHARE: f64 = 0.25;
 
 /// How far a STEP read has come: `report` gets the percent done each time it rises.
+/// The kernel may read faces on several threads, so it is shared between them.
 pub(crate) struct Progress<'a> {
-    report: Option<&'a dyn Fn(u32)>,
-    percent: Cell<u32>,
+    report: Option<&'a (dyn Fn(u32) + Sync)>,
+    percent: Mutex<u32>,
 }
 
 impl<'a> Progress<'a> {
-    pub(crate) fn new(report: &'a dyn Fn(u32)) -> Self {
+    pub(crate) fn new(report: &'a (dyn Fn(u32) + Sync)) -> Self {
         Self {
             report: Some(report),
-            percent: Cell::new(0),
+            percent: Mutex::new(0),
         }
     }
 
     pub(crate) fn none() -> Self {
         Self {
             report: None,
-            percent: Cell::new(0),
+            percent: Mutex::new(0),
         }
     }
 
     fn set(&self, done: f64) {
         let percent = (done.clamp(0.0, 1.0) * 100.0) as u32;
-        if percent > self.percent.get() {
-            self.percent.set(percent);
+        // Held while reporting, so that the percents arrive in order.
+        let mut reached = self.percent.lock().unwrap_or_else(PoisonError::into_inner);
+        if percent > *reached {
+            *reached = percent;
             if let Some(report) = self.report {
                 report(percent);
             }
@@ -109,7 +113,7 @@ fn read_file(contents: &str, progress: &Progress) -> Result<StepFile, String> {
     let trims = KernelTrims {
         progress,
         faces,
-        done: Cell::new(0),
+        done: AtomicUsize::new(0),
     };
     let read = topology::read_solids_with(&exchange, &trims);
     if let Some(failure) = read.failures.first() {
@@ -473,13 +477,13 @@ struct KernelTrims<'a> {
     progress: &'a Progress<'a>,
     /// The faces of the file, and how many have been trimmed.
     faces: usize,
-    done: Cell<usize>,
+    done: AtomicUsize,
 }
 
 impl Trims for KernelTrims<'_> {
     fn trims(&self, face: &TrimFace<'_>) -> Result<Vec<Vec<Curve2>>, String> {
-        self.done.set(self.done.get() + 1);
-        self.progress.read(self.done.get(), self.faces);
+        let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        self.progress.read(done, self.faces);
         let mut loops = face
             .loops
             .iter()
@@ -529,10 +533,10 @@ mod tests {
 
     #[test]
     fn reading_reports_each_percent_it_reaches_once() {
-        let percents = std::cell::RefCell::new(Vec::new());
-        let report = |percent| percents.borrow_mut().push(percent);
+        let percents = Mutex::new(Vec::new());
+        let report = |percent| percents.lock().unwrap().push(percent);
         read_step(HALF_CAP, &Progress::new(&report)).unwrap();
-        let percents = percents.into_inner();
+        let percents = percents.into_inner().unwrap();
         assert!(
             percents.windows(2).all(|pair| pair[0] < pair[1]),
             "{percents:?}"
@@ -694,6 +698,8 @@ mod tests {
         translated[3][1] = -12.0;
         let tree = [
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Assembly".into(),
                 bodies: vec![],
                 children: vec![
@@ -702,6 +708,8 @@ mod tests {
                 ],
             },
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Part".into(),
                 bodies: vec![ExportBody {
                     name: "Plate".into(),
@@ -709,6 +717,7 @@ mod tests {
                     color: None,
                     faces: vec![],
                     layer: String::new(),
+                    material: None,
                 }],
                 children: vec![],
             },
@@ -760,7 +769,7 @@ mod tests {
         let records = [box_record(10.0), box_record(2.0)]
             .map(|record| encode_record(record).unwrap())
             .to_vec();
-        let built = Cell::new(0);
+        let built = std::cell::Cell::new(0);
         let (part, failure) = Part::replay_reporting(
             vec![Step::NativeImport {
                 id: 3,
@@ -793,9 +802,12 @@ mod tests {
             color: None,
             faces: vec![],
             layer: String::new(),
+            material: None,
         };
         let tree = [
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Machine".into(),
                 bodies: vec![],
                 children: vec![
@@ -804,12 +816,16 @@ mod tests {
                 ],
             },
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Plate".into(),
                 bodies: vec![body("Plate body", &plate)],
                 children: vec![],
             },
             // A sub-assembly with a body of its own and two pins.
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Arm".into(),
                 bodies: vec![body("Arm body", &plate)],
                 children: vec![
@@ -818,6 +834,8 @@ mod tests {
                 ],
             },
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Pin".into(),
                 bodies: vec![body("Pin body", &pin)],
                 children: vec![],
@@ -876,6 +894,8 @@ mod tests {
     fn a_single_part_is_no_assembly() {
         let plate = box_record(10.0);
         let single = [ExportProduct {
+            part_number: String::new(),
+            revision: String::new(),
             name: "Plate".into(),
             bodies: vec![ExportBody {
                 name: "Plate".into(),
@@ -883,6 +903,7 @@ mod tests {
                 color: None,
                 faces: vec![],
                 layer: String::new(),
+                material: None,
             }],
             children: vec![],
         }];
@@ -891,11 +912,15 @@ mod tests {
         // One use of one part is no assembly either.
         let once = [
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Top".into(),
                 bodies: vec![],
                 children: vec![(1, moved(5.0, 0.0, 0.0), "Plate".into())],
             },
             ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
                 name: "Plate".into(),
                 bodies: vec![ExportBody {
                     name: "Plate".into(),
@@ -903,6 +928,7 @@ mod tests {
                     color: None,
                     faces: vec![],
                     layer: String::new(),
+                    material: None,
                 }],
                 children: vec![],
             },

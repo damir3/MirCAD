@@ -294,7 +294,15 @@ impl Strip<'_> {
             .map(|face| {
                 let feature = step.id;
                 let role = format!("ruled:{}", self.name);
-                (face, FaceKey { feature, role }, None)
+                (
+                    face,
+                    FaceKey {
+                        feature,
+                        role,
+                        place: Default::default(),
+                    },
+                    None,
+                )
             })
             .collect();
         body.give_names(names)?;

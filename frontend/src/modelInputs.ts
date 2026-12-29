@@ -1,7 +1,7 @@
 import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference, SplineGeometry } from './construction';
-import { expandSketchTangentChain, maxFlangeAngle, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
+import { expandSketchTangentChain, maxFlangeAngle, samePlace, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
 import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FlangeStep, FlatPatternStep, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RefoldStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate, UnfoldStep } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs, pathSplines } from './project';
 import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, FlangeFeature, FlatPatternFeature, HemFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RefoldFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature, UnfoldFeature } from './project';
@@ -86,18 +86,23 @@ export function sheetStep(feature: Exclude<SheetFeature, TrimFeature | BoundaryF
 	}
 }
 
-export function sameFace(a: FaceKey | null, b: FaceKey): boolean {
-	return a?.feature === b.feature && a.role === b.role;
-}
-
 /** A body's face names, by face index. */
 export interface NamedFaces {
 	faceKeys: readonly (FaceKey | null)[];
 }
 
-/** The faces `key` names on `body`. */
-export function faceIndices(body: NamedFaces, key: FaceKey): number[] {
-	return body.faceKeys.flatMap((name, index) => sameFace(name, key) ? [index] : []);
+/**
+ * The faces `key` names on `body`. A number holds only in the topology it was counted in: once the
+ * operation makes another one, the face is the one of its kind where it was, as in the kernel's
+ * `find_face`.
+ */
+export function faceIndices({ faceKeys }: NamedFaces, key: FaceKey): number[] {
+	const { place } = key;
+	if (place && !faceKeys.some(name => name?.feature === key.feature && name.place?.topology === place.topology)) {
+		const there = faceKeys.flatMap((name, index) => name && samePlace(name, key) ? [index] : []);
+		if (there.length === 1) return there;
+	}
+	return faceKeys.flatMap((name, index) => name?.feature === key.feature && name.role === key.role ? [index] : []);
 }
 
 /** The one face `key` names on `body`, or -1. */

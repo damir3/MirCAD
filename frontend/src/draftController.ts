@@ -1,7 +1,7 @@
 import { setBlocked, waitFor } from './blocked';
-import { datumFrame, draftStep, sameFace } from './modelInputs';
+import { datumFrame, draftStep } from './modelInputs';
 import type { BodyPick, DraftFrame, DraftNeutralPlane, DraftStep, FaceKey, ModelResult } from './modelProtocol';
-import { validDraftAngle } from './modelProtocol';
+import { sameFace, validDraftAngle } from './modelProtocol';
 import type { DraftFeature, Feature } from './project';
 import { type PlanePickTarget } from './viewport';
 import { button, input, element } from './dom';

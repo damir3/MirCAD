@@ -1,5 +1,6 @@
 import type { ProfileSelectionItem } from './profileSelection';
-import { faceIndices, sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
+import { sameFace } from './modelProtocol';
 import type { BodyPick, FaceKey, ModelStep } from './modelProtocol';
 import { coplanarPlanes } from './extrudeGizmo';
 import { profileSources, regionReference, resolvedRegions, type RegionRef } from './project';

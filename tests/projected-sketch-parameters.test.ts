@@ -36,7 +36,7 @@ import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
 import { sketchPoint, splitBodyId, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
-import { sameFace } from '../frontend/src/modelInputs';
+import { sameFace } from '../frontend/src/modelProtocol';
 import { defaultHoleSettings, holeLocalPoint, holeStep, isHoleCenter } from '../frontend/src/holeParameters';
 import { threadStep } from '../frontend/src/threadParameters';
 import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';

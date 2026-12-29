@@ -17,7 +17,7 @@ use crate::thread::{
 
 use super::axes::{FaceAxis, populate_axis_boundaries};
 use super::math::{cross, dot, magnitude};
-use super::naming::{finish_body, key_index, oriented_face};
+use super::naming::{edge_key_index, finish_body, oriented_face};
 use super::projection::straight_edge_points;
 use super::revolve::RevolvedSide;
 use super::steps::{FaceKey, Operation};
@@ -158,7 +158,7 @@ impl Part {
                     .iter()
                     .map(|reference| {
                         let index =
-                            key_index(&keys, &reference.edge).ok_or(MISSING_HOLE_REFERENCE)?;
+                            edge_key_index(&keys, &reference.edge).ok_or(MISSING_HOLE_REFERENCE)?;
                         let edge = &record.edges[index];
                         if !edge
                             .uses
@@ -338,6 +338,7 @@ impl ModelBody {
                 let key = FaceKey {
                     feature,
                     role: role.clone(),
+                    place: Default::default(),
                 };
                 let named = oriented_face(
                     &self.solid.body,

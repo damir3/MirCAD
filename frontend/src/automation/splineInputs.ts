@@ -1,3 +1,4 @@
+import { faceIndex } from '../modelInputs';
 import { Vector3 } from 'three';
 import { constructionModes, constructionReferences, type ConstructionDefinition, type ConstructionInput, type SplinePoint } from '../construction';
 import type { Point3 } from '../modelProtocol';
@@ -49,7 +50,7 @@ async function readTangent(value: unknown, count: number, refs: References, what
 	if (guide.edge !== undefined) return { ...turned, bound: { kind: 'edge', edge: { kind: 'edge', ...await refs.edge(refs.places.inner('edge', guide), what) } } };
 	const { body, face } = await refs.face(refs.places.inner('face', guide), what);
 	const { faceAxes, faceKeys, roundSurfaces } = await refs.shape(body);
-	const at = faceKeys.findIndex(key => key?.feature === face.feature && key.role === face.role);
+	const at = faceIndex({ faceKeys }, face);
 	const round = Boolean(roundSurfaces?.[at]);
 	if (at >= 0 && !round && !faceAxes[at]?.planar) throw new Error(`${what}: this face is of a free form. Take a flat, cylindrical, conical or toroidal one, or give a direction.`);
 	return { ...turned, bound: { kind: 'face', face: { kind: round ? 'faceAxis' : 'face', face }, align: align as 'normal' | undefined ?? 'normal' } };

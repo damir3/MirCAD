@@ -1,7 +1,7 @@
 //! Paths through a spline in space.
 
 use serde_json::{Value, json};
-use solidcore_ops::Body;
+use solidcore_ops::{Body, CheckLevel};
 use solidcore_record::Vec3;
 
 use crate::primitive::PipeStep;
@@ -136,9 +136,21 @@ fn a_pipe_too_wide_for_a_bend_of_its_spline_says_so() {
         ],
         false,
     );
-    assert!(build(vec![pipe(&path, 1.0, None)]).is_ok());
-    let error = build(vec![pipe(&path, 14.0, None)]).err().unwrap();
-    assert!(error.contains("folds over itself"), "{error}");
+    // The tightest bend has a radius of nearly 4 mm.
+    for diameter in [1.0, 7.0] {
+        let part = build(vec![pipe(&path, diameter, None)]).unwrap();
+        let area = std::f64::consts::PI * diameter * diameter / 4.0;
+        assert_swept(part.body(1).unwrap(), area, length(&path));
+    }
+    // Wider ones overlap themselves inside the bend, and either build whole or are refused.
+    let part = build(vec![pipe(&path, 14.0, None)]).unwrap();
+    let body = &part.body(1).unwrap().solid.body;
+    assert!(body.is_manifold_solid().unwrap());
+    assert!(body.check(CheckLevel::All).unwrap().is_valid());
+    for diameter in [10.0, 20.0] {
+        let error = build(vec![pipe(&path, diameter, None)]).err().unwrap();
+        assert!(error.contains("folds over itself"), "{error}");
+    }
 }
 
 #[test]

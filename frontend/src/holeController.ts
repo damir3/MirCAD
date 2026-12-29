@@ -5,8 +5,8 @@ import { button, element, input, segmented, select } from './dom';
 import { activeHoleFields, defaultHoleSettings, holeCenterKey, holeDiameter, holeError, holeLocalPoint, holeMetricCatalog, holeNumericFields, holeReferenceNormal, holeStep,
 	type HoleCenterReference, type HoleNumericField, type HoleReference, type HoleSettings } from './holeParameters';
 import { HoleSection } from './holeSection';
-import { faceIndices, sameFace } from './modelInputs';
-import { sameEdge, sketchPoint, type BodyPick, type EdgePick, type FaceKey, type HoleStep, type ModelResult, type Point3, type SketchPlane } from './modelProtocol';
+import { faceIndices } from './modelInputs';
+import { sameFace, sameEdge, sketchPoint, type BodyPick, type EdgePick, type FaceKey, type HoleStep, type ModelResult, type Point3, type SketchPlane } from './modelProtocol';
 import type { Feature, HoleFeature } from './project';
 import type { Coordinates } from './sketchProtocol';
 import type { HoleDistancePreview, HoleViewportPick, ViewportPickMode } from './viewport';

@@ -1,7 +1,7 @@
 import { setBlocked, waitFor } from './blocked';
-import { sameFace, shellStep } from './modelInputs';
+import { shellStep } from './modelInputs';
 import type { BodyPick, FaceKey, ModelResult, ShellDirection, ShellPreviewBody, ShellSide, ShellStep } from './modelProtocol';
-import { defaultShellThickness, maxShellThickness, validShellThickness } from './modelProtocol';
+import { sameFace, defaultShellThickness, maxShellThickness, validShellThickness } from './modelProtocol';
 import type { Feature, ShellFeature } from './project';
 import { type PullGizmoState } from './viewport';
 import { button, input, segmented, element } from './dom';

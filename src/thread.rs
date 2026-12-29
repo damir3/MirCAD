@@ -8,7 +8,7 @@ use solidcore_record::brep::{Brep, Curve as EdgeCurve, Loop, Surface};
 use solidcore_record::{Plane, Seg2, Vec2, Vec3};
 
 use crate::model::at;
-use crate::timeline::{BodyId, EdgeKey, FaceKey, cross, dot, unit};
+use crate::timeline::{BodyId, EdgeKey, FaceKey, cross, dot, edge_key_index, unit};
 
 const MAX_STARTS: u32 = 16;
 
@@ -297,14 +297,9 @@ impl ThreadFace {
         }
         let mut reverse = step.reverse;
         if let Some(edge) = &step.start_edge {
-            reverse = match (
-                self.edge_keys[0].contains(edge),
-                self.edge_keys[1].contains(edge),
-            ) {
-                (true, false) => false,
-                (false, true) => true,
-                _ => return Err(MISSING_THREAD_REFERENCE.into()),
-            };
+            let rims: Vec<_> = self.edge_keys.iter().flatten().cloned().map(Some).collect();
+            let index = edge_key_index(&rims, edge).ok_or(MISSING_THREAD_REFERENCE)?;
+            reverse = index >= self.edge_keys[0].len();
         }
         let [first, last] = if reverse { [1, 0] } else { [0, 1] };
         let delta = self.ends[last] - self.ends[first];

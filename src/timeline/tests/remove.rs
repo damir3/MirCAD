@@ -73,6 +73,7 @@ fn remove_heals_extruded_bosses_pockets_and_through_holes() {
             FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             },
             1,
             profile,
@@ -91,7 +92,8 @@ fn remove_heals_extruded_bosses_pockets_and_through_holes() {
         assert!(
             part.support(&FaceKey {
                 feature: 1,
-                role: "end".into()
+                role: "end".into(),
+                place: Default::default()
             })
             .is_ok()
         );
@@ -113,6 +115,7 @@ fn remove_applies_mixed_selection_atomically_and_can_replay_an_empty_part() {
             face: FaceKey {
                 feature: 2,
                 role: "missing".into(),
+                place: Default::default(),
             },
         },
     ];

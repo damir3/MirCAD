@@ -59,6 +59,7 @@ fn primitive_uses_its_reference_point_and_combines_with_the_target() {
             support: Some(FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             }),
             plane: None,
             point: Vec3::new(10.0, 10.0, z),

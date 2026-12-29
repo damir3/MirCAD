@@ -32,6 +32,7 @@ fn drafts_about_the_last_faces_neutral_hinge_and_updates_its_reference() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let mut step = DraftStep {
         id: 2,
@@ -195,6 +196,7 @@ fn pulls_planar_faces_outward_inward_and_updates_support_plane() {
     let top_key = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let frame = base
         .pull_frame(&[FacePick {

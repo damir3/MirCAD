@@ -3,13 +3,17 @@
 use std::collections::HashMap;
 
 use solidcore::math::Vec3;
-use solidcore::mesh_reconstruction::{MAX_TRIANGLES, ReconstructionKind, reconstruct};
+use solidcore::mesh_reconstruction::{ReconstructionKind, reconstruct};
 use solidcore::{SolidError, geom::step_matrix::Matrix4};
 use solidcore_ops::Body;
 use solidcore_record::brep::Brep;
 
 use crate::model::{at, new_kernel};
 use crate::timeline::ModelBody;
+
+/// The most triangles of a mesh that becomes a body. The kernel takes more, but keeps large
+/// meshes as bodies with a face for every triangle.
+const MAX_TRIANGLES: usize = 50_000;
 
 /// How far a chord of the mesh may be from the round wall it stands for, in millimeters. The
 /// vertices are on the wall itself, so this is not how exact the wall is: it lets coarse meshes be

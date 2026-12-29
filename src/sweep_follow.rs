@@ -472,6 +472,8 @@ struct Builder<'a> {
     section: Section<'a>,
     motion: Affine,
     bodies: Vec<Body>,
+    /// Whether a bend was tighter than the section, so that the section was clipped there.
+    tight: bool,
 }
 
 impl Builder<'_> {
@@ -630,6 +632,7 @@ impl Builder<'_> {
     }
 
     fn sweep_tight(&mut self, arc: &Curve) -> Result<(), String> {
+        self.tight = true;
         let path = std::slice::from_ref(arc);
         let (point, _) = eval_sweep_curve(arc, 0.0);
         let (direction, curvature) = bend(arc, 0.0).ok_or(FOLDS)?;
@@ -766,6 +769,7 @@ pub(crate) fn check_bends(
         section: Section::new(lp, plane)?,
         motion: IDENTITY,
         bodies: Vec::new(),
+        tight: false,
     };
     let total: f64 = path.iter().map(length).sum();
     let (mut walked, mut motion) = (0.0, IDENTITY);
@@ -790,6 +794,7 @@ pub(crate) fn sweep_follow(
         section: Section::new(lp, plane)?,
         motion: IDENTITY,
         bodies: Vec::new(),
+        tight: false,
     };
     let (Some(first), Some(last)) = (path.first(), path.last()) else {
         return Err("Select a path to sweep along.".into());
@@ -836,8 +841,23 @@ pub(crate) fn sweep_follow(
         }
     }
     let end = (!is_closed).then(|| placed_plane(plane, &builder.motion));
-    let body = union_all(builder.bodies).map_err(at("Join swept pieces"))?;
+    let tight = builder.tight;
+    let body = union_all(builder.bodies).map_err(|error| {
+        if tight {
+            FOLDS.into()
+        } else {
+            at("Join swept pieces")(error)
+        }
+    })?;
     let body = merge_pieces(body)?;
+    // Pieces clipped at tight bends can join into a body that runs through itself.
+    if tight
+        && !body
+            .check(CheckLevel::All)
+            .is_ok_and(|report| report.is_valid())
+    {
+        return Err(FOLDS.into());
+    }
     Ok((body, end))
 }
 

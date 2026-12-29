@@ -189,7 +189,11 @@ impl ModelBody {
                 }
                 format!("patch:{}", names.join("|"))
             };
-            self.face_sources[index] = Some(FaceKey { feature, role });
+            self.face_sources[index] = Some(FaceKey {
+                feature,
+                role,
+                place: Default::default(),
+            });
         }
         Ok(())
     }

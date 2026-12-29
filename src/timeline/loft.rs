@@ -2,7 +2,7 @@
 
 use solidcore_ops::boolean::boolean;
 use solidcore_ops::sweep::{
-    Curve as SweepCurve, LoftSection, loft as sweep_loft, match_loft_sections,
+    Curve as SweepCurve, LoftOptions, LoftSection, loft_with, match_loft_sections,
 };
 use solidcore_ops::{Body, BooleanOp};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
@@ -121,7 +121,12 @@ fn loft_loops(sections: &[(Plane, Loop2)]) -> Result<Body, String> {
         curve_sections.push(curves);
     }
     let degree = (sections.len() - 1).min(3) as u32;
-    sweep_loft(&curve_sections, degree, true).map_err(at("Loft profiles"))
+    // Spaced the way saved lofts were made; the other spacing changes their shape.
+    let options = LoftOptions {
+        homogeneous_spacing: true,
+        ..LoftOptions::default()
+    };
+    loft_with(&curve_sections, degree, true, options).map_err(at("Loft profiles"))
 }
 
 pub(super) fn loop_centroid_3d(plane: Plane, lp: &Loop2) -> Vec3 {

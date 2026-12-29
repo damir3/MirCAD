@@ -65,7 +65,7 @@ pub(crate) use flat_pattern::FlatPattern;
 pub(crate) use math::{cross, dot, magnitude, rotation_mat, unit};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use naming::open_edges;
-pub(crate) use naming::{BodyKind, surface_plane};
+pub(crate) use naming::{BodyKind, edge_key_index, surface_plane};
 pub(crate) use profile::{normalize_region, reverse_seg2, seg_point};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use projection::edge_arc_center;

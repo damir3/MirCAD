@@ -3,7 +3,8 @@ import { button, element, input, segmented } from './dom';
 import { defaultFeatureName } from './featureName';
 import { mircadIcons } from './icons';
 import { bindIconMenu } from './inspectorIconFields';
-import { refoldStep, sameFace, unfoldStep } from './modelInputs';
+import { faceIndex, refoldStep, unfoldStep } from './modelInputs';
+import { sameFace } from './modelProtocol';
 import type { BodyPick, EdgeToolPreviewBody, FacePick, ModelResult, RefoldStep, UnfoldStep } from './modelProtocol';
 import { openUnfolds, type Feature, type RefoldFeature, type UnfoldFeature } from './project';
 import { RuleField } from './ruleField';
@@ -234,7 +235,8 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 
 	/** A chosen face in the model now. */
 	private index(pick: FacePick): number {
-		return this.workspace.modelBuild.bodies.find(body => body.id === pick.body)?.faceKeys.findIndex(key => key && sameFace(key, pick.face)) ?? -1;
+		const body = this.workspace.modelBuild.bodies.find(body => body.id === pick.body);
+		return body ? faceIndex(body, pick.face) : -1;
 	}
 
 	protected sheet(): number | undefined {

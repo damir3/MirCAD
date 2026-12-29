@@ -90,11 +90,7 @@ impl Part {
         }
 
         let base = &source.solid.body;
-        let (_, order) = base.to_record().map_err(at("Read surface"))?;
-        let (body, history) = recorded_into(base, &order, Made::Plain, || {
-            trim_sheet(base, &tool.sheet, &kept)
-        })
-        .map_err(at("Trim the surface"))?;
+        let (body, history) = trimmed_sheet(base, &tool.sheet, &kept)?;
         let (body, history) = healed(body, history)?;
 
         let mut parts = Vec::new();
@@ -300,12 +296,7 @@ impl ModelBody {
     fn cut_by(&self, tool: &Body) -> Result<Vec<Piece>, String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read surface"))?;
-        let run = Label::next_run();
-        let labels = (0..record.faces.len())
-            .map(|face| (Carrier::Face(face), Label::new(run, face)))
-            .chain((0..record.edges.len()).map(|edge| (Carrier::Edge(edge), Label::new(run, edge))))
-            .collect::<Vec<_>>();
-        base.attach(&order, labels).map_err(at("Follow surface"))?;
+        let run = follow(base, &record, &order)?;
         let pieces = split_sheet(base, tool).map_err(|error| match error {
             Error::CurveDoesNotCut | Error::Empty => NOT_ACROSS.into(),
             error => at("Cut the surface")(error),
@@ -551,6 +542,36 @@ impl CutTool {
         }
         Ok(cuts)
     }
+}
+
+/// Labels the faces and edges of `body`, so that what is cut from it tells what each is from.
+fn follow(body: &Body, record: &Brep, order: &Order) -> Result<u64, String> {
+    let run = Label::next_run();
+    let labels = (0..record.faces.len())
+        .map(|face| (Carrier::Face(face), Label::new(run, face)))
+        .chain((0..record.edges.len()).map(|edge| (Carrier::Edge(edge), Label::new(run, edge))))
+        .collect::<Vec<_>>();
+    body.attach(order, labels).map_err(at("Follow surface"))?;
+    Ok(run)
+}
+
+/// The pieces of `base` nearest `points` that `tool` cuts, as one body.
+///
+/// Labels give the history: the kernel clears the marks of a recorded call when it trims.
+pub(super) fn trimmed_sheet(
+    base: &Body,
+    tool: &Body,
+    points: &[[f64; 3]],
+) -> Result<(Body, History), String> {
+    let (record, order) = base.to_record().map_err(at("Read surface"))?;
+    let run = follow(base, &record, &order)?;
+    let body = trim_sheet(base, tool, points).map_err(at("Trim the surface"))?;
+    let (_, order) = body.to_record().map_err(at("Read the trimmed surface"))?;
+    let carried = body
+        .carried::<Label>(&order)
+        .map_err(at("Read the trimmed surface"))?;
+    let history = labelled_history(&carried.faces, &carried.edges, run);
+    Ok((body, history))
 }
 
 /// What the labels of `run` say about where the faces and edges of a body come from.

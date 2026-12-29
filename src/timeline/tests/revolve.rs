@@ -31,6 +31,7 @@ fn revolves_partial_and_full_profiles_with_a_boundary_on_the_axis() {
                 let key = FaceKey {
                     feature: 2,
                     role: role.into(),
+                    place: Default::default(),
                 };
                 assert!(part.face_projection(&key).unwrap().region.is_some());
             }
@@ -54,6 +55,7 @@ fn half_revolution_merges_the_caps_along_the_axis() {
         let key = FaceKey {
             feature: 2,
             role: "start".into(),
+            place: Default::default(),
         };
         let projection = part.face_projection(&key).unwrap();
         let area = region_area(&projection.region.unwrap()).unwrap().value;
@@ -149,6 +151,7 @@ fn revolves_a_planar_body_face_and_exposes_the_flat_result_faces() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let mut step = revolution(rectangle(0.0, 0.0, 1.0, 1.0), 0.0, 360.0);
     step.profiles.clear();
@@ -194,6 +197,7 @@ fn revolves_about_a_straight_body_edge() {
     step.faces.push(FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     });
     step.axis = RevolutionAxis::Edge {
         body: 1,
@@ -210,6 +214,7 @@ fn revolves_a_body_face_about_the_intersection_with_another_face() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let side = part
         .body(1)
@@ -249,6 +254,7 @@ fn revolves_with_a_face_axis_parallel_to_the_profile_plane() {
     let top = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let axis = part
         .body(1)
@@ -291,6 +297,7 @@ fn joins_a_full_revolution_of_a_rounded_body_face() {
     let face = |role: &str| FaceKey {
         feature: 2,
         role: role.into(),
+        place: Default::default(),
     };
     let mut part = Part::build(vec![
         base,

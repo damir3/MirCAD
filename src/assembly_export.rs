@@ -61,12 +61,16 @@ pub fn assembly_step(spec: &AssemblySpec, bodies: &[Body]) -> Result<String, Str
                 .collect::<Result<Vec<_>, String>>()
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // The part number is the product's id in the file. The name fills it, as programs that
+    // read the file may take products with the same id for one part.
     let mut list = spec
         .parts
         .iter()
         .zip(&records)
         .map(|(part, records)| ExportProduct {
             name: part.name.clone(),
+            part_number: part.name.clone(),
+            revision: String::new(),
             bodies: part
                 .bodies
                 .iter()
@@ -81,6 +85,7 @@ pub fn assembly_step(spec: &AssemblySpec, bodies: &[Body]) -> Result<String, Str
                     }),
                     faces: Vec::new(),
                     layer: String::new(),
+                    material: None,
                 })
                 .collect(),
             children: Vec::new(),
@@ -100,6 +105,8 @@ pub fn assembly_step(spec: &AssemblySpec, bodies: &[Body]) -> Result<String, Str
     if !alone {
         list.push(ExportProduct {
             name: spec.name.clone(),
+            part_number: spec.name.clone(),
+            revision: String::new(),
             bodies: Vec::new(),
             children,
         });
@@ -180,6 +187,13 @@ mod tests {
             .collect::<Vec<_>>();
         for name in ["Gearbox", "Housing", "Pin"] {
             assert!(names.contains(&name), "{names:?}");
+        }
+        // Each product has an id of its own.
+        for name in ["Gearbox", "Housing", "Pin"] {
+            assert!(
+                text.contains(&format!("PRODUCT('{name}','{name}'")),
+                "{text}"
+            );
         }
         assert_eq!(structure.occurrences.len(), 3);
         // The pin is written once and placed twice.

@@ -394,7 +394,11 @@ impl ModelBody {
                     (_, Some(curve)) => format!("{role}:{curve}"),
                     (_, None) => format!("{role}:{profile}"),
                 };
-                self.face_sources[index] = Some(FaceKey { feature, role });
+                self.face_sources[index] = Some(FaceKey {
+                    feature,
+                    role,
+                    place: Default::default(),
+                });
             }
         }
         Ok(())
@@ -503,6 +507,7 @@ impl ModelBody {
                 self.edge_faces[index] = Some(FaceKey {
                     feature,
                     role: format!("side:{}", circle.id),
+                    place: Default::default(),
                 });
             }
         }

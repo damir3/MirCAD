@@ -662,6 +662,7 @@ pub(super) fn projected_edge_key(edge_key: &EdgeKey) -> String {
             feature,
             signature,
             index,
+            ..
         } => format!("edge:topo:{feature}:{signature}:{index}"),
     }
 }

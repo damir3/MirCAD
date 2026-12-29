@@ -18,7 +18,7 @@ use super::axes::{
 };
 use super::math::{cross, dot, magnitude, orient, unit};
 use super::profile::Side;
-use super::steps::{EdgeKey, FaceKey};
+use super::steps::{Beside, EdgeKey, FaceKey, FacePlace};
 use super::{BodyId, ModelBody, NamedFace};
 
 /// What a body is, by its topology: a closed solid, or a surface, a connected sheet of faces
@@ -56,6 +56,86 @@ pub(crate) fn open_edges(record: &Brep) -> Vec<usize> {
 /// The face or edge `key` names among `keys`, a body's names by face or edge index.
 pub(crate) fn key_index<K: PartialEq>(keys: &[Option<K>], key: &K) -> Option<usize> {
     keys.iter().position(|name| name.as_ref() == Some(key))
+}
+
+/// How near, in mm, the middle of an edge lies to where it was when the edge was named.
+const SAME_MIDDLE: f64 = 1e-3;
+
+fn same_middle(a: [f64; 3], b: [f64; 3]) -> bool {
+    magnitude(Vec3::from(a) - Vec3::from(b)) < SAME_MIDDLE
+}
+
+/// The kind of face a name that counts faces is of, as `axis:plane` of `axis:plane:7`; none for a
+/// name that a sketch or a source gave.
+fn numbered(role: &str) -> Option<&str> {
+    let (kind, number) = role.rsplit_once(':')?;
+    if number.is_empty() || !number.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    match kind.split(':').next()? {
+        "face" => Some("face"),
+        "axis" | "copy" | "mirror" => Some(kind),
+        _ => None,
+    }
+}
+
+/// The mean of the middles of a face's edges, which does not depend on their order.
+fn face_middle(record: &Brep, index: usize) -> Option<[f64; 3]> {
+    let mut sum = Vec3::new(0.0, 0.0, 0.0);
+    let mut count = 0.0;
+    for ring in &record.faces[index].loops {
+        let Loop::Edges { edges } = ring else {
+            continue;
+        };
+        for link in edges {
+            sum = sum + edge_middle(&record.edges[link.edge as usize])?;
+            count += 1.0;
+        }
+    }
+    (count > 0.0).then(|| (sum * (1.0 / count)).into())
+}
+
+/// The edge `key` names among `keys`, a body's names by edge index.
+///
+/// An edge named by a topology that the operation no longer makes is the one edge of that
+/// operation whose middle is where it was. Another version of the kernel may list the same edges
+/// in another order, which changes the topology and not the shape.
+pub(crate) fn edge_key_index(keys: &[Option<EdgeKey>], key: &EdgeKey) -> Option<usize> {
+    if let Some(index) = key_index(keys, key) {
+        return Some(index);
+    }
+    let EdgeKey::Topology {
+        feature,
+        signature,
+        middle: Beside(Some(place)),
+        ..
+    } = key
+    else {
+        return None;
+    };
+    let mut found = None;
+    for (index, name) in keys.iter().enumerate() {
+        let Some(EdgeKey::Topology {
+            feature: maker,
+            signature: topology,
+            middle: Beside(Some(middle)),
+            ..
+        }) = name
+        else {
+            continue;
+        };
+        if maker != feature {
+            continue;
+        }
+        // The topology is the one it was, and the edge is gone from it.
+        if topology == signature {
+            return None;
+        }
+        if same_middle(*middle, *place) && found.replace(index).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 impl ModelBody {
@@ -139,6 +219,20 @@ impl ModelBody {
             .or_else(|| self.piece_faces[index].clone())
     }
 
+    /// [`Self::named_flat_face`] with the place that `name`, of [`Self::placed_face_keys`], has.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn placed_flat_face(
+        &self,
+        index: usize,
+        name: Option<&FaceKey>,
+    ) -> Option<NamedFace> {
+        let mut face = self.named_flat_face(index)?;
+        if let Some(name) = name.filter(|name| **name == face.key) {
+            face.key = name.clone();
+        }
+        Some(face)
+    }
+
     /// Face `index` as a flat face with its frame, for a sketch or a hole on it: by its sketch
     /// name, as a piece of a face cut apart, or by its axis.
     pub(crate) fn planar_face(&self, index: usize) -> Option<NamedFace> {
@@ -148,7 +242,74 @@ impl ModelBody {
 
     /// The face `key` names.
     pub(crate) fn face_index(&self, key: &FaceKey) -> Option<usize> {
-        key_index(&self.face_keys(), key)
+        self.find_face(&self.face_keys(), key)
+    }
+
+    /// The face `key` names among `names`, this body's [`Self::face_keys`].
+    ///
+    /// A number holds only within the topology it was counted in. Once the operation makes
+    /// another one, because the kernel lists its faces in another order or because it was
+    /// changed, the face is the one of its kind that lies where it was, if there is one such.
+    pub(crate) fn find_face(&self, names: &[Option<FaceKey>], key: &FaceKey) -> Option<usize> {
+        let by_name = key_index(names, key);
+        let (Some(place), Some(kind)) = (&key.place.0, numbered(&key.role)) else {
+            return by_name;
+        };
+        let alike: Vec<_> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(index, name)| {
+                let name = name.as_ref().filter(|name| name.feature == key.feature)?;
+                Some((index, name, self.counted_in(index, name)?))
+            })
+            .collect();
+        if alike
+            .iter()
+            .any(|(.., topology)| *topology == place.topology)
+        {
+            return by_name;
+        }
+        let Ok((record, _)) = self.solid.body.to_record() else {
+            return by_name;
+        };
+        let mut there = alike.iter().filter(|(index, name, _)| {
+            numbered(&name.role) == Some(kind)
+                && face_middle(&record, *index)
+                    .is_some_and(|middle| same_middle(middle, place.middle))
+        });
+        match (there.next(), there.next()) {
+            (Some((index, ..)), None) => Some(*index),
+            _ => by_name,
+        }
+    }
+
+    /// The topology that `name`, of face `index`, counts faces in, if it is such a name.
+    fn counted_in(&self, index: usize, name: &FaceKey) -> Option<&str> {
+        numbered(&name.role)?;
+        let made = self.topology_faces.get(index)?.as_ref()?;
+        if made.feature != name.feature {
+            return None;
+        }
+        Some(made.role.strip_prefix("face:")?.rsplit_once(':')?.0)
+    }
+
+    /// [`Self::face_keys`] with the places of the faces named by a number, for new picks.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn placed_face_keys(&self, record: &Brep) -> Vec<Option<FaceKey>> {
+        let mut names = self.face_keys();
+        for (index, name) in names.iter_mut().enumerate() {
+            let Some(name) = name else {
+                continue;
+            };
+            let place = self.counted_in(index, name).and_then(|topology| {
+                Some(FacePlace {
+                    topology: topology.into(),
+                    middle: face_middle(record, index)?,
+                })
+            });
+            name.place = Beside(place);
+        }
+        names
     }
 
     /// Face names by shape alone, for faces no source names: a planar face by its sketch side
@@ -217,9 +378,13 @@ impl ModelBody {
         for key in keys.iter().flatten() {
             *count.entry(key.clone()).or_insert(0) += 1;
         }
-        for (key, fallback) in keys.iter_mut().zip(&self.topology_edges) {
+        for ((key, fallback), edge) in keys.iter_mut().zip(&self.topology_edges).zip(&record.edges)
+        {
             if key.as_ref().is_none_or(|key| count[key] != 1) {
                 *key = fallback.clone();
+                if let Some(EdgeKey::Topology { middle, .. }) = key {
+                    *middle = Beside(edge_middle(edge).map(Into::into));
+                }
             }
         }
         keys
@@ -261,6 +426,7 @@ impl ModelBody {
                 self.face_sources[index] = Some(FaceKey {
                     feature,
                     role: role.into(),
+                    place: Default::default(),
                 });
             }
         }
@@ -342,7 +508,11 @@ impl ModelBody {
         for (index, role) in roles {
             // A name two faces would share names neither.
             if count[&role] == 1 {
-                self.face_sources[index] = Some(FaceKey { feature, role });
+                self.face_sources[index] = Some(FaceKey {
+                    feature,
+                    role,
+                    place: Default::default(),
+                });
             }
         }
         Ok(())
@@ -392,7 +562,11 @@ impl ModelBody {
                     raised.iter().position(|&i| i == index).unwrap()
                 ),
             };
-            let key = FaceKey { feature, role };
+            let key = FaceKey {
+                feature,
+                role,
+                place: Default::default(),
+            };
             if !taken.contains(&Some(key.clone())) {
                 self.face_sources[index] = Some(key);
             }
@@ -401,7 +575,7 @@ impl ModelBody {
 
     /// The edge `key` names.
     pub(crate) fn edge_index(&self, record: &Brep, key: &EdgeKey) -> Option<usize> {
-        key_index(&self.edge_keys(record), key)
+        edge_key_index(&self.edge_keys(record), key)
     }
 
     /// Names the faces a gear feature added by tooth, so references to them outlast changes
@@ -473,7 +647,11 @@ impl ModelBody {
         for (index, role) in roles {
             // A name two faces would share names neither.
             if counts[&role] == 1 {
-                self.edge_faces[index] = Some(FaceKey { feature, role });
+                self.edge_faces[index] = Some(FaceKey {
+                    feature,
+                    role,
+                    place: Default::default(),
+                });
             }
         }
         Ok(())
@@ -531,7 +709,7 @@ pub(super) fn edge_middle(edge: &Edge) -> Option<Vec3> {
 
 /// Points along `edge` from its start to its end; none if it cannot be read.
 pub(super) fn curve_samples(edge: &Edge) -> Vec<Vec3> {
-    let Some(curve) = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
+    let Some(curve) = solidcore_convert::curve(edge.nurbs.as_deref().unwrap_or(&edge.curve))
         .ok()
         .and_then(|curve| CurveEval::new(&curve).ok())
     else {
@@ -661,6 +839,7 @@ fn name_pieces(
                 FaceKey {
                     feature: key.feature,
                     role: format!("{}:piece:{rank}", key.role),
+                    place: Default::default(),
                 }
             };
             if faces[index]
@@ -859,7 +1038,17 @@ fn finish_named(
             Some((_, [_, ..])) => None,
             _ => {
                 if let Some((role, frame)) = matching_plane(&record, &face.surface, candidates) {
-                    oriented_face(&body, &order, index, FaceKey { feature, role }, frame)?
+                    oriented_face(
+                        &body,
+                        &order,
+                        index,
+                        FaceKey {
+                            feature,
+                            role,
+                            place: Default::default(),
+                        },
+                        frame,
+                    )?
                 } else {
                     None
                 }
@@ -1027,6 +1216,7 @@ pub(super) fn reference_topology_faces(
             Some(FaceKey {
                 feature,
                 role: format!("face:{signature}:{index}"),
+                place: Default::default(),
             })
         })
         .collect()
@@ -1069,6 +1259,7 @@ pub(super) fn reference_topology_edges(
                 feature,
                 signature: signature.to_string(),
                 index,
+                middle: Beside::default(),
             })
         })
         .collect()

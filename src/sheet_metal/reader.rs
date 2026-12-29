@@ -18,7 +18,7 @@ pub(super) struct EdgeCurve {
 
 impl EdgeCurve {
     pub(super) fn new(edge: &Edge) -> Result<Self, String> {
-        let curve = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
+        let curve = solidcore_convert::curve(edge.nurbs.as_deref().unwrap_or(&edge.curve))
             .map_err(at("Read an edge of the sheet"))?;
         Ok(Self {
             curve: CurveEval::new(&curve)

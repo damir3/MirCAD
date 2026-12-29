@@ -42,6 +42,7 @@ fn projected_edge_follows_the_same_side_when_the_base_widens() {
             .face_projection(&FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             })
             .unwrap();
         assert_eq!(projection.frame.origin, Vec3::new(0.0, 0.0, 12.0));
@@ -49,6 +50,7 @@ fn projected_edge_follows_the_same_side_when_the_base_widens() {
             .face_projection(&FaceKey {
                 feature: 1,
                 role: "side:right".into(),
+                place: Default::default(),
             })
             .unwrap();
         assert_eq!(side.frame.origin.x, width);
@@ -109,6 +111,7 @@ fn projects_the_solid_boundary_and_the_exact_circular_hole() {
         .projection(&FaceKey {
             feature: 1,
             role: "end".into(),
+            place: Default::default(),
         })
         .unwrap();
     assert!(
@@ -137,6 +140,7 @@ fn half_revolution_projected_boundary_keys_and_orientations_survive_dimension_ch
     let support = FaceKey {
         feature: 2,
         role: "start".into(),
+        place: Default::default(),
     };
     let build_revolve = |r: f64, w: f64, dx1: f64, dx2: f64, dx3: f64, dx4: f64| {
         let p1 = Vec2::new(dx1, 0.0);
@@ -289,6 +293,7 @@ fn projected_circular_hole_key_survives_dimension_changes() {
     let end = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let circle_key = |part: &Part| {
         let edge = part
@@ -339,6 +344,7 @@ fn extruded_circular_side_key_survives_dimension_and_topology_changes() {
     let end = FaceKey {
         feature: 1,
         role: "end".into(),
+        place: Default::default(),
     };
     let arc_keys = |part: &Part| -> Vec<String> {
         let mut keys: Vec<_> = part
@@ -432,6 +438,7 @@ fn shell_inner_planar_face_axis_and_projection_point_outward() {
             faces: vec![FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             }],
             parameters: ShellParameters {
                 direction: crate::shell::ShellDirection::Inside,
@@ -443,6 +450,30 @@ fn shell_inner_planar_face_axis_and_projection_point_outward() {
     ])
     .unwrap();
     let body = part.body(1).unwrap();
+    // Saved documents refer to the walls by these names.
+    let walls: Vec<_> = body
+        .face_axes
+        .iter()
+        .flatten()
+        .filter(|axis| axis.key.feature == 2)
+        .map(|axis| {
+            let direction = [axis.direction.x, axis.direction.y, axis.direction.z];
+            (
+                axis.key.role.as_str(),
+                direction.map(|value| value.round() as i32),
+            )
+        })
+        .collect();
+    assert_eq!(
+        walls,
+        [
+            ("axis:plane:6", [1, 0, 0]),
+            ("axis:plane:7", [0, 0, 1]),
+            ("axis:plane:8", [0, -1, 0]),
+            ("axis:plane:9", [0, 1, 0]),
+            ("axis:plane:10", [-1, 0, 0]),
+        ]
+    );
     let shelled_volume = body.solid.volume().unwrap();
     let inner_floor = body
         .face_axes

@@ -35,6 +35,7 @@ fn unavailable_face_keeps_the_completed_prefix() {
         support: Some(FaceKey {
             feature: 1,
             role: "side:deleted".into(),
+            place: Default::default(),
         }),
         plane: None,
         profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
@@ -61,6 +62,7 @@ fn targets_one_body_and_replays_union_and_face_sketches_after_a_resize() {
         let second_cap = FaceKey {
             feature: 2,
             role: "end".into(),
+            place: Default::default(),
         };
         let make_bodies = || {
             vec![
@@ -316,6 +318,7 @@ fn joins_only_the_requested_body_when_the_tool_intersects_two() {
     let support = FaceKey {
         feature: 2,
         role: "end".into(),
+        place: Default::default(),
     };
     let part = Part::build(vec![
         new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0),
@@ -344,7 +347,8 @@ fn joins_only_the_requested_body_when_the_tool_intersects_two() {
     assert_eq!(
         part.projection(&FaceKey {
             feature: 3,
-            role: "end".into()
+            role: "end".into(),
+            place: Default::default()
         })
         .unwrap()
         .len(),

@@ -97,6 +97,8 @@ pub(crate) fn body_size(body: &Body) -> Result<f64, String> {
 
 pub(crate) fn write_step(bodies: &[(&str, &Body)], name: &str) -> Result<String, String> {
     let header = Header {
+        // The product's id in the file.
+        part_number: name.into(),
         file_name: format!("{name}.step"),
         originating_system: "MirCAD".into(),
         ..Header::default()

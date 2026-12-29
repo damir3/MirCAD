@@ -1,6 +1,6 @@
 import { Box3, Matrix4, Vector3 } from 'three';
-import { edgeFeatures, sameEdge, type DisplayBody, type ModelMesh } from '../modelProtocol';
-import { sameFace } from '../modelInputs';
+import { faceIndices } from '../modelInputs';
+import { edgeFeatures, sameEdge, sameFace, type DisplayBody, type ModelMesh } from '../modelProtocol';
 import { AgentError, type EdgeType, type FaceType, type GeometryQuery, type GeometryRef, type Triple } from './protocol';
 
 /** Directions this close, as a sine or a cosine's distance from one, count as the same. */
@@ -176,7 +176,7 @@ export function resolveIndex(body: DisplayBody, ref: GeometryRef): number {
 	const { face, edge } = ref;
 	const kind = face === undefined ? 'edge' : 'face';
 	const named = face === undefined ? body.edges.flatMap((key, index) => (edge && key ? sameEdge(key, edge) : key === edge) ? [index] : [])
-		: body.faceKeys.flatMap((key, index) => (face ? sameFace(key, face) : key === null) ? [index] : []);
+		: face ? faceIndices(body, face) : body.faceKeys.flatMap((key, index) => key === null ? [index] : []);
 	if (named.length === 1) return named[0];
 	if (named.length > 1) {
 		if (ref.index !== undefined && named.includes(ref.index)) return ref.index;

@@ -15,7 +15,7 @@ use crate::pattern::{
 
 use super::axes::surface_axis;
 use super::math::{cross, dot, magnitude, rodrigues, unit};
-use super::naming::{finish_body, key_index};
+use super::naming::finish_body;
 use super::projection::straight_edge_points;
 use super::steps::{FaceKey, FacePick, Operation, SweepPathItem};
 use super::sweep::{assemble_sweep_path, eval_sweep_curve, reverse_sweep_curve, sweep_curve_ends};
@@ -211,7 +211,9 @@ impl Part {
                     let names = source.face_keys();
                     let mut indices = Vec::with_capacity(face_keys.len());
                     for face in face_keys {
-                        let index = key_index(&names, face).ok_or(MISSING_PATTERN_REFERENCE)?;
+                        let index = source
+                            .find_face(&names, face)
+                            .ok_or(MISSING_PATTERN_REFERENCE)?;
                         indices.push(index);
                     }
                     let (body, history) = pattern_faces_on_body_with_transforms(

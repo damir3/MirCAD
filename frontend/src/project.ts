@@ -22,7 +22,7 @@ import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, has
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
-import { defaultHemAngle, isFlangePosition, isHemType, isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type BendStep, type ContourFlangeStep, type CurveStep, type FlangeStep, type FlatPatternStep, type HemType, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist, type RefoldStep, type UnfoldStep } from './modelProtocol';
+import { defaultHemAngle, isFlangePosition, isHemType, isTopologySignature, readEdgeMiddle, readFacePlace, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type BendStep, type ContourFlangeStep, type CurveStep, type FlangeStep, type FlatPatternStep, type HemType, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist, type RefoldStep, type UnfoldStep } from './modelProtocol';
 import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
@@ -1610,7 +1610,7 @@ function readLinks(value: unknown): PointLink[] {
 			throw new Error('Invalid projected edge link.');
 		}
 		used.add(link.point);
-		return { point: link.point, edge: { feature: id(edge.feature), role: edge.role },
+		return { point: link.point, edge: { feature: id(edge.feature), role: edge.role, ...readFacePlace(edge.place) },
 			along: link.along, offset: link.offset, wasFixed: link.wasFixed };
 	});
 }
@@ -1728,7 +1728,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			constructionEdges: [...new Set(construction)] as string[],
 			id: unique(sketch.id), name: name(sketch.name), snapshot: snapshot(sketch.snapshot), links: readLinks(sketch.links),
 			support: reference ? {
-				feature: id(reference.feature), role: reference.role as string,
+				feature: id(reference.feature), role: reference.role as string, ...readFacePlace(reference.place),
 				...(reference.z_up === true ? { z_up: true as const } : {}),
 			} : null, plane, ...(sketch.nest === undefined ? {} : { nest: readNest(sketch.nest) }),
 		};
@@ -1829,7 +1829,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			} else if (reference.kind === 'face') {
 				const faceObj = object(reference.face);
 				if (typeof faceObj.role !== 'string') throw new Error(`Invalid ${operation} face.`);
-				return { kind: 'face', body: body(reference.body), face: { feature: id(faceObj.feature), role: faceObj.role } };
+				return { kind: 'face', body: body(reference.body), face: { feature: id(faceObj.feature), role: faceObj.role, ...readFacePlace(faceObj.place) } };
 			} else if (reference.kind === 'sketch') {
 				const sketchId = id(reference.sketch);
 				if (!sketches.some(entry => entry.id === sketchId)) throw new Error(`${operation} refers to an unknown sketch.`);
@@ -1858,7 +1858,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			const face = object(value);
 			const feature = id(face.feature);
 			if (typeof face.role !== 'string' || !priorFeatures.has(feature)) throw new Error('Invalid face dependency.');
-			return { feature, role: face.role };
+			return { feature, role: face.role, ...readFacePlace(face.place) };
 		}
 		function readEdge(value: unknown): EdgeKey {
 			const ref = object(value);
@@ -1871,7 +1871,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			if (isTopologySignature(signature)
 				&& typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index <= 0xffffffff) {
 				const feature = id(ref.feature);
-				if (priorFeatures.has(feature)) return { feature, signature, index };
+				if (priorFeatures.has(feature)) return { feature, signature, index, ...readEdgeMiddle(ref.middle) };
 			}
 			throw new Error(`Invalid ${kind} edge.`);
 		}
@@ -2982,7 +2982,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		} else if (feature.sketch === null) {
 			const faceObj = object(feature.face);
 			if (typeof faceObj.role !== 'string') throw new Error('Invalid extruded face.');
-			face = { feature: id(faceObj.feature), role: faceObj.role };
+			face = { feature: id(faceObj.feature), role: faceObj.role, ...readFacePlace(faceObj.place) };
 			if (!priorFeatures.has(face.feature)) throw new Error('Invalid extrusion face dependency.');
 		} else {
 			sketchId = id(feature.sketch);

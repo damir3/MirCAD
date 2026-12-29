@@ -7,7 +7,7 @@ use solidcore::geom::tol::USE_DEFAULT;
 use solidcore::topology::brep::p2::ArenaNotifyState;
 use solidcore::topology::brep::p3::{brep_copy_mapped, new_brep};
 use solidcore::topology::brep::p7::copy_faces;
-use solidcore_ops::extend::{Continuation, extend_sheet};
+use solidcore_ops::extend::{Continuation, Measure, extend_sheet_measured};
 use solidcore_ops::history::{Change, FaceHistory, FaceOrigin, History};
 use solidcore_ops::provenance::{Carrier, FIRST_ID, Provenance};
 use solidcore_ops::split::{Tool, split_body, split_body_by_sheet};
@@ -218,6 +218,20 @@ pub(crate) fn copy_face_to_sheet(
     Ok((sheet, sheet_order))
 }
 
+/// `sheet` grown past `edge` by `distance`, met at the middle of the edge. Met all along it, the
+/// distance would trim the surface past a bent edge instead of growing it, and the open edges
+/// beside it would not be followed.
+pub(crate) fn grow_sheet(
+    sheet: &Body,
+    order: &Order,
+    edge: usize,
+    distance: f64,
+    how: Continuation,
+) -> solidcore_ops::Result<Body> {
+    extend_sheet_measured(sheet, order, edge, distance, how, Measure::AtMiddle)
+        .map(|(body, _)| body)
+}
+
 pub(crate) fn extend_sheet_edges(
     mut sheet: Body,
     extend_distance: f64,
@@ -230,10 +244,8 @@ pub(crate) fn extend_sheet_edges(
         let Some(&edge) = open.get(step_idx) else {
             break;
         };
-        let extended = extend_sheet(&sheet, &order, edge, extend_distance, Continuation::Tangent)
-            .or_else(|_| {
-                extend_sheet(&sheet, &order, edge, extend_distance, Continuation::Natural)
-            });
+        let extended = grow_sheet(&sheet, &order, edge, extend_distance, Continuation::Tangent)
+            .or_else(|_| grow_sheet(&sheet, &order, edge, extend_distance, Continuation::Natural));
         if let Ok(next) = extended {
             sheet = next;
         }

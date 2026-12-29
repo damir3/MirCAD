@@ -507,6 +507,7 @@ impl ModelBody {
             let key = FaceKey {
                 feature: step.id,
                 role,
+                place: Default::default(),
             };
             labels.push((Carrier::Face(index), Label::new(run, names.len())));
             names.push((key, frame));

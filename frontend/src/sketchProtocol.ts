@@ -8,6 +8,17 @@ export type Coordinates = [x: number, y: number];
 export interface FaceKey {
 	feature: number;
 	role: string;
+	/** Of a face named by its number. It is no part of the name. */
+	place?: FacePlace;
+}
+
+/**
+ * What a face named by its number was when it was named: the topology it was counted in, and the
+ * mean of the middles of its edges. They find it when that topology is no longer made.
+ */
+export interface FacePlace {
+	topology: string;
+	middle: readonly [x: number, y: number, z: number];
 }
 
 export interface ProjectedLine {

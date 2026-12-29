@@ -268,6 +268,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
         support: Some(FaceKey {
             feature: 1,
             role: "end".into(),
+            place: Default::default(),
         }),
         plane: None,
         profile: Some(Region2 {
@@ -315,6 +316,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
         support: Some(FaceKey {
             feature: 1,
             role: "end".into(),
+            place: Default::default(),
         }),
         plane: None,
         profile: Some(Region2 {
@@ -463,6 +465,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
             support: Some(FaceKey {
                 feature: 1,
                 role: "end".into(),
+                place: Default::default(),
             }),
             plane: None,
             profile: Some(Region2 {

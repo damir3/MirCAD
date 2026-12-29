@@ -1,4 +1,5 @@
-import { defaultPlane, sameFace, sketchPlaneFacingCamera } from './modelInputs';
+import { defaultPlane, sketchPlaneFacingCamera } from './modelInputs';
+import { sameFace } from './modelProtocol';
 import { inReferenceOrder, isPlacedBy, needsProjection, projectionSupport, sketchReferences, sketchResolver } from './sketchReferences';
 import { meshSketchPlane } from './meshInputs';
 import type { FaceKey, FaceProjection, ProfilePlane, ProjectionSupport } from './modelProtocol';

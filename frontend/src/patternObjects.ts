@@ -2,7 +2,7 @@ import { constructionModes, type ConstructionItem } from './construction';
 import { iconOptions } from './dom';
 import { patternObjectIcons } from './icons';
 import type { FacePick, PatternObjectType } from './modelProtocol';
-import { sameFace } from './modelInputs';
+import { sameFace } from './modelProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 export function patternObjectControl(id: string) {

@@ -1,3 +1,4 @@
+import { faceIndex } from '../modelInputs';
 import { defaultCellGridSettings, defaultEmbossSettings, type FacePick, type ThreadReference } from '../modelProtocol';
 import type { CellGridCellSource } from '../project';
 import { threadCatalogVersion, threadEntries, threadEntryForWall, threadFits, threadSeries, type ThreadFit, type ThreadSeries } from '../threadCatalog';
@@ -49,7 +50,7 @@ async function threadWalls(value: unknown, start: unknown, refs: References): Pr
 	const walls: ThreadReference[] = [];
 	for (const wall of await refs.faces(value)) {
 		const body = await refs.shape(wall.body);
-		const index = body.faceKeys.findIndex(key => key?.feature === wall.face.feature && key.role === wall.face.role);
+		const index = faceIndex(body, wall.face);
 		const shape = body.mesh && faceShapes({ ...body, mesh: body.mesh })[index];
 		if (!shape || (shape.type !== 'cylinder' && shape.type !== 'cone')) throw new Error('A thread goes on cylindrical and conical faces: { "body": 1, "type": "cylinder", "side": "inside" }.');
 		const internal = shape.side === 'inside';

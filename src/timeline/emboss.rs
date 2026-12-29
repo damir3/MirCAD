@@ -476,6 +476,7 @@ impl ModelBody {
             self.face_sources[index] = Some(FaceKey {
                 feature: step.id,
                 role,
+                place: Default::default(),
             });
         }
         Ok(())

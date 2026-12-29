@@ -1,9 +1,7 @@
 //! Surfaces: open bodies, and names of their open edges that outlast changes to the model.
 
 use solidcore_ops::Body;
-use solidcore_ops::history::{Made, recorded_into};
 use solidcore_ops::sweep::{Curve, DraftCorner, extrude, planar_faces};
-use solidcore_ops::trim::trim_sheet;
 use solidcore_record::brep::{Brep, Curve as EdgeCurve};
 use solidcore_record::{Plane, Vec3};
 
@@ -12,6 +10,7 @@ use crate::PrimitiveShape;
 use crate::primitive::PrimitiveStep;
 use crate::timeline::naming::{finish_body, finish_surface};
 use crate::timeline::steps::{DatumAxis, DatumPlane, Operation, ProfilePlane, Step};
+use crate::timeline::trims::trimmed_sheet;
 use crate::timeline::{BodyKind, EdgeKey, FaceKey, ModelBody, Part, open_edges};
 
 type Point = [f64; 2];
@@ -68,6 +67,7 @@ fn border(line: &str, border: &str) -> EdgeKey {
         face: FaceKey {
             feature: 1,
             role: format!("side:{line}"),
+            place: Default::default(),
         },
         border: border.into(),
     }
@@ -200,7 +200,6 @@ fn trimming_keeps_the_names_of_the_open_edges_it_leaves() {
         &["Line-1", "Line-2"],
         20.0,
     );
-    let (_, order) = base.solid.body.to_record().unwrap();
     let cutter = extrude(
         &[line([4.0, -5.0, -5.0], [4.0, 5.0, -5.0])],
         [0.0, 0.0, 1.0],
@@ -210,10 +209,7 @@ fn trimming_keeps_the_names_of_the_open_edges_it_leaves() {
         false,
     )
     .unwrap();
-    let (body, history) = recorded_into(&base.solid.body, &order, Made::Plain, || {
-        trim_sheet(&base.solid.body, &cutter, &[[8.0, 0.0, 10.0]])
-    })
-    .unwrap();
+    let (body, history) = trimmed_sheet(&base.solid.body, &cutter, &[[8.0, 0.0, 10.0]]).unwrap();
     let trimmed = finish_surface(1, body, Some((&base, &history)), 2, &[], &[]).unwrap();
 
     assert_unique_names(&trimmed);
@@ -355,6 +351,7 @@ fn edge_names_are_read_as_they_are_written() {
                 faces: ["end", "side:Line-1"].map(|role| FaceKey {
                     feature: 1,
                     role: role.into(),
+                    place: Default::default(),
                 }),
             },
             r#"{"faces":[{"feature":1,"role":"end"},{"feature":1,"role":"side:Line-1"}]}"#,
@@ -364,6 +361,7 @@ fn edge_names_are_read_as_they_are_written() {
                 feature: 3,
                 signature: "0123456789abcdef".into(),
                 index: 4,
+                middle: Default::default(),
             },
             r#"{"feature":3,"signature":"0123456789abcdef","index":4}"#,
         ),
