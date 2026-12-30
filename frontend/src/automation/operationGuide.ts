@@ -87,7 +87,36 @@ const referenceGuide = {
 	] satisfies PartOperation[],
 };
 
+/** How to plan a part so that its timeline stays short and easy to change. */
+const designGuide = {
+	rules: [
+		'Before you draw, look for what repeats and what is symmetric. Build one of each, in the middle or at one end.',
+		'Put outlines that lie in parallel planes into one sketch, also where they overlap: they divide each other into areas. An operation takes all that it needs with at, a list of points: where two outlines overlap is an area of its own, often for both. offset and direction "symmetric" put it at its height. A new sketch is for another direction.',
+		'Repeat operations with features of rectangular_pattern, circular_pattern or mirror. One pattern takes several operations at once, such as a boss, its hole and the cut beside it. Repeat them before you join what covers them.',
+		'Let the outline of a boss run into the one that it stands on. If they only share an edge in the sketch, the boss cannot be repeated.',
+		'If an operation cannot be repeated so ("could not be extracted"), make it a body of its own, copy that with a pattern of bodies or with move and createCopy, and join the copies with combine.',
+		'Draw what is round about one axis as one section for revolution, not as a stack of cylinders. A plain box, cylinder or hole needs no sketch.',
+		'Make parameters of the sizes that may change, such as counts, pitches and thicknesses, and give patterns and dimensions their names.',
+		'Name operations after what they make. Try a plan with dryRun, then compare volume and bounds with what you expect.',
+	],
+	example: [
+		{ op: 'set_parameter', name: 'lugs', expression: 3 },
+		{ op: 'set_parameter', name: 'pitch', expression: 30 },
+		{
+			op: 'add_sketch', as: 'side', name: 'Plate and lug', plane: 'XZ',
+			geometry: [
+				{ rect: { from: [0, 0], to: [60, 8] } }, { rect: { from: [20, 4], to: [40, 40] } }, { circle: { center: [30, 28], radius: 5 } },
+			],
+		},
+		{ op: 'add_feature', as: 'plate', kind: 'extrusion', name: 'Plate', profile: { sketch: '$side', at: [[5, 4], [30, 6]] }, depth: 'lugs * pitch / 2', direction: 'symmetric' },
+		{ op: 'add_feature', as: 'lug', kind: 'extrusion', name: 'Lug', profile: { sketch: '$side', at: [[22, 20], [30, 6]] }, depth: 4, direction: 'symmetric', operation: 'join', target: '$plate' },
+		{ op: 'add_feature', as: 'hole', kind: 'primitive', name: 'Screw hole', shape: { type: 'cylinder', diameter: 6, height: 10 }, at: [10, 0, -1], operation: 'cut', target: '$plate' },
+		{ op: 'add_feature', kind: 'rectangular_pattern', name: 'Lugs and holes', features: ['$lug', '$hole'], axis1: 'Y', quantity1: 'lugs', spacing1: 'pitch', direction1: 'symmetric' },
+	] satisfies PartOperation[],
+};
+
 const common = {
+	design: designGuide,
 	add_feature: '{ "op": "add_feature", "kind", "as": a name for later operations of this edit, "name": what the timeline shows, and the fields of the kind }. A new body has the id of the operation that made it.',
 	names: '"$name" stands for the id of what an operation before it in the same edit made with "as": "name", and for its body.',
 	others: 'set_material { "bodies", "material" } takes the id or name of a material of the document, a built-in one such as "aluminum", "steel" or "matte-plastic", or a new one: { "name", "color": "#c8a165", "density": g/cm³, "base": a built-in one for the rest }. '
@@ -109,7 +138,7 @@ export function describeOperations(kinds: readonly string[] = []): Record<string
 		};
 	}
 	return {
-		shared: 'The rules for names, expressions, faces and edges come without kinds.',
+		shared: 'The rules for a short timeline, names, expressions, faces and edges come without kinds.',
 		kinds: Object.fromEntries(kinds.map(kind => {
 			if (kind === 'sketch') return [kind, sketchGuide];
 			if (kind === 'reference') return [kind, referenceGuide];

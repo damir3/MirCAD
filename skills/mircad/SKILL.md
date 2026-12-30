@@ -34,6 +34,21 @@ For a 60 × 40 × 5 mm plate with a centered Ø12 through hole, send the followi
 ]
 ```
 
+### Keep the timeline short
+
+Plan the part before you draw. A short timeline is easier to read and to change than a sketch and an extrusion for every detail.
+
+1. Find what repeats and what is symmetric. Build one of each.
+2. Put outlines that lie in parallel planes into one sketch, also where they overlap. They divide each other into areas, which `add_sketch` returns as `regions` with a point in each. Give an operation the points of all areas it needs: where two outlines overlap is an area of its own, often for both. Set its height with `offset` and `direction: "symmetric"`. Draw a new sketch for another direction.
+3. Repeat operations with `features` of a pattern or `mirror`. One pattern takes several operations, such as a boss with its hole. Do it before you join what covers them. Let the outline of a boss run into the one that it stands on: if they only share an edge in the sketch, the boss cannot be repeated. A `rectangular_pattern` with `axis2` makes a grid.
+4. If an operation "could not be extracted", make it a body of its own, copy it with `move` and `createCopy` or a pattern of `bodies`, and join the copies with `combine`.
+5. Draw what is round about one axis as one section for `revolution`. A plain box, cylinder or hole needs no sketch.
+6. Make parameters of counts, pitches, thicknesses and other sizes that may change.
+
+Try the plan with `dryRun`. `describe_operations` without kinds has an example under `design`.
+
+To simplify an existing part, first note the volume, center of mass and bounds of each body with `measure`. Delete the old operations and build the new ones in one edit, then compare every body. Restore the names and materials of the bodies. Their IDs can change, so check that the joints of the assembly still hold.
+
 ## Make a sheet metal part
 
 Use the sheet metal operations for anything cut and bent from sheet: enclosures, brackets, trays, chassis. An extruded and shelled box has no bends and cannot be laid flat. Call `describe_operations` with kinds `["sheet_metal"]` for the workflow, then with the operations you need.

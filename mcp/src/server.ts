@@ -217,6 +217,7 @@ To rebuild a part from a mesh: open_file adds an STL or 3MF file as a "reference
 To change a part: edit_part, with the version you read. It makes all of its operations as one step that ${tab ? 'the user can undo' : 'undo_redo takes back'}, or none. Prefer changing parameters to changing numbers they set.
 To build: describe_operations first, then add_sketch and add_feature in edit_part. One edit can make a whole part, as later operations refer to earlier ones by "$name". ${tab
 		? 'Look at the result with screenshot, and check sizes with measure.' : 'Check the result by its bounds and volume, and with measure and find_geometry.'}
+Keep the timeline short: build what repeats once and repeat it with a pattern or a copy, put outlines of parallel planes into one sketch and take areas of it, and make parameters of sizes that may change. describe_operations without kinds has the rules and an example under design.
 For parts bent of sheet: describe_operations with kinds ["sheet_metal"]. Use its operations, not extrusions and shells, so that the part can be laid flat and written as DXF.
 edit_document adds parts and says which one is active. edit_assembly places parts as components and joins them; check finds components that run into each other, and try_motion moves a mechanism through its range and compares it with formulas.
 undo_redo takes back your own changes. set_view sets the workspace, the camera and what is hidden, also for the files you write.

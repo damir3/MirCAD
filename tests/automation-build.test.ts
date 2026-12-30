@@ -101,6 +101,17 @@ test('the examples make what they say', async () => {
 	assert.ok(thread > 1300 && thread < 1500, String(thread));
 });
 
+test('the example of a short timeline builds, and its parameters drive the pattern', async () => {
+	const { design } = describeOperations() as { design: { example: unknown[] } };
+	const context = setup();
+	const volume = (lugs: number, pitch: number) => 60 * 8 * lugs * pitch + lugs * ((20 * 32 - 25 * Math.PI) * 8 - 9 * Math.PI * 8);
+	const report = await build(context, design.example);
+	assert.equal(report.bodies.added!.length, 1);
+	near(report.bodies.added![0].volume, volume(3, 30), 0.01);
+	const more = await build(context, [{ op: 'set_parameter', name: 'lugs', expression: 5 }, { op: 'set_parameter', name: 'pitch', expression: 25 }]);
+	near(more.bodies.changed![0].volume, volume(5, 25), 0.01);
+});
+
 test('descriptions name what they do not have', () => {
 	assert.deepEqual(Object.keys((describeOperations() as { kinds: object }).kinds), ['sketch', 'construction', 'reference', 'assembly', 'sheet_metal', ...operationKinds]);
 	assert.throws(() => describeOperations(['weld']), /no description of "weld"/);
