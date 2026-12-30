@@ -17,7 +17,10 @@ const selectionFields = {
 	features: 'ids of operations to repeat, such as holes; or',
 	faces: `faces: ${pick}.`,
 };
-const kept = { operation: 'For bodies: new (default) leaves the copies as bodies of their own, join makes one with the original.' };
+const kept = {
+	operation: 'For bodies: new (default) leaves the copies as bodies of their own. join adds each copy to the original if it touches it, or else to the one other body that it touches; a copy that touches none is an error.',
+	target: 'For join: the only body that copies may be added to.',
+};
 const skipped = { skip: 'Copies to leave out, by their numbers: [2, 3]. The original is 0.' };
 
 /** The copies that a pattern leaves out. In a grid the number of a copy has its places along both axes. */

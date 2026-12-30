@@ -1053,3 +1053,131 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
         );
     }
 }
+
+fn step(json: serde_json::Value) -> Step {
+    serde_json::from_value(json).unwrap()
+}
+
+/// Two copies along X of body 1, the first of them left out if `skip`.
+fn joined_row(id: u32, spacing: f64, target: Option<u32>, skip: bool) -> Step {
+    step(serde_json::json!({
+        "kind": "rectangular_pattern", "id": id, "object": "bodies", "bodies": [1],
+        "axis1": { "kind": "global", "axis": "X" }, "quantity1": 3, "spacing1": spacing,
+        "quantity2": 1, "suppression": skip, "suppressedIndices": [1000],
+        "operation": "join", "target": target,
+    }))
+}
+
+#[test]
+fn joining_copies_that_touch_nothing_fails_and_keeps_the_bodies() {
+    let copies = |kind: &str, more: serde_json::Value| {
+        let mut json = serde_json::json!({
+            "kind": kind, "id": 3, "object": "bodies", "bodies": [1], "operation": "join",
+        });
+        json.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        step(json)
+    };
+    let path = serde_json::json!([{
+        "kind": "space",
+        "segments": [[[0.0, 0.0, 0.0], [0.0, 50.0, 0.0], [0.0, 100.0, 0.0], [0.0, 150.0, 0.0]]],
+    }]);
+    // Body 1 is at x 20..30, body 2 far away from it and from all of its copies.
+    let cases = [
+        (
+            "rectangular",
+            joined_row(3, 50.0, None, false),
+            "does not touch",
+        ),
+        (
+            "rectangular with a target",
+            joined_row(3, 50.0, Some(1), false),
+            "does not touch",
+        ),
+        // The copy left out would have been the link to the next one.
+        (
+            "rectangular with a gap",
+            joined_row(3, 10.0, None, true),
+            "does not touch",
+        ),
+        (
+            "circular",
+            copies(
+                "circular_pattern",
+                serde_json::json!({ "axis": { "kind": "global", "axis": "Z" }, "quantity": 4 }),
+            ),
+            "does not touch",
+        ),
+        (
+            "path",
+            copies(
+                "path_pattern",
+                serde_json::json!({ "path": path, "quantity": 3, "spacing": 50.0 }),
+            ),
+            "does not touch",
+        ),
+        (
+            "mirror",
+            copies(
+                "mirror",
+                serde_json::json!({ "plane": { "kind": "datum", "axis": "YZ" } }),
+            ),
+            "does not touch",
+        ),
+        (
+            "combine",
+            step(serde_json::json!({
+                "kind": "combine", "id": 3, "target": 1, "tools": [2], "operation": "join",
+            })),
+            "one connected solid",
+        ),
+    ];
+    for (name, join, message) in cases {
+        let (part, failure) = Part::replay(vec![
+            new_solid(1, rectangle(20.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(-500.0, -500.0, 5.0, 5.0), 10.0),
+            join,
+        ]);
+        let failure = failure.unwrap_or_else(|| panic!("{name}: the join must fail"));
+        assert!(
+            failure.contains("Operation 3") && failure.contains(message),
+            "{name}: {failure}"
+        );
+        let part = part.unwrap();
+        assert_eq!(part.bodies.len(), 2, "{name}");
+        for (id, volume) in [(1, 1000.0), (2, 250.0)] {
+            let actual = part.body(id).unwrap().solid.volume().unwrap();
+            assert!(
+                (actual - volume).abs() < 1e-3,
+                "{name}: body {id}: {actual}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_joined_copy_goes_to_the_other_body_that_it_touches() {
+    // The copies are at x 50..60 and 100..110; body 2 reaches into both of them.
+    let bodies = || {
+        vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(55.0, 0.0, 50.0, 10.0), 10.0),
+        ]
+    };
+    let mut steps = bodies();
+    steps.push(joined_row(3, 50.0, None, false));
+    let part = Part::build(steps).unwrap();
+    assert_eq!(part.bodies.len(), 2);
+    assert!((part.body(1).unwrap().solid.volume().unwrap() - 1000.0).abs() < 1e-3);
+    let other = &part.body(2).unwrap().solid;
+    assert!((other.volume().unwrap() - 6000.0).abs() < 1e-3);
+    let (min, max) = other.body.bounds().unwrap();
+    assert!((min[0] - 50.0).abs() < 1e-4 && (max[0] - 110.0).abs() < 1e-4);
+
+    // With the original as the target, the other body is no place for them.
+    let mut steps = bodies();
+    steps.push(joined_row(3, 50.0, Some(1), false));
+    let error = Part::build(steps).err().expect("the join must fail");
+    assert!(error.contains("does not touch the target body"), "{error}");
+}
