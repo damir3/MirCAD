@@ -96,6 +96,14 @@ In an empty part, this makes a plug with a cable that leaves it squarely:
 ]
 ```
 
+## Make surfaces from 3D splines
+
+Make two or more `fitSpline` curves with `add_construction`. Pass them directly to `surface_loft` in profile order, for example `"profiles": [{"construction": "$lower"}, {"construction": "$upper"}]`. No guide surfaces or sketches are needed. Use `thicken` if the surface needs a wall thickness.
+
+`patch` takes splines in its `boundary`, alone or together with sketch curves and edges, so long as they close one loop. `ruled` takes them in `edges` with `"mode": "direction"` and an `axis`; that is also how to extrude a spline, as `surface_extrusion` takes sketch curves only.
+
+`surface_revolution` and `surface_sweep` take `profile` in place of `sketch`: body edges (refs of `find_geometry`, or a filter) and splines (`{"construction": "$name"}`) that join end to end, such as the rim of a surface or a spline that goes on from it. A curve to revolve may not cross the axis, and the surface may not run through itself, as a ring square to the axis would. A sweep of such a profile in the perpendicular orientation needs a path without corners.
+
 ## Rebuild a part from a mesh
 
 An STL or 3MF file is a reference to draw after, not a body. Call `describe_operations` with kinds `["reference"]` for the full syntax.

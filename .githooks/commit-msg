@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+# Ignore the editor's instructions and leading blank lines as Git does.
+subject=$(git stripspace --strip-comments < "$1" | sed -n '1p')
+case "$subject" in
+    'Merge '*|'Revert "'*'"') exit 0 ;;
+esac
+
+types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test|ui'
+if ! printf '%s\n' "$subject" | LC_ALL=C grep -Eq "^($types)(\([a-z0-9]+(-[a-z0-9]+)*\))?!?: [^[:space:]]"; then
+    echo "MirCAD: expected type(scope): description or type: description" >&2
+    echo "Example: fix(viewport): keep the grid visible" >&2
+    echo "Types: $types" >&2
+    exit 1
+fi

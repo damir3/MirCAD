@@ -259,13 +259,15 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 			canReferenceProfileFeature: () => true, profileSteps: () => [], modelBuild: { whenPrepared: Promise.resolve(), rebuild: () => {} },
 			modelWorker: { send: (data: typeof sent[number]) => sent.push(data) }, checkpoint: () => ({}), history: { record: () => {} },
 			// A spline at 20, and another that a later operation carries.
+			constructionEntry: (id: number) => id === 20 ? { name: 'Upper rim' } : undefined,
 			sweeping: { pathSpline: (id: number) => id === 20 ? { kind: 'construction', id } : undefined, liveSpline: (id: number) => id === 20 ? spline : undefined },
 			insertFeature: (feature: Feature) => document.features.push(feature), holdToolPreview: () => {}, chooseSketch: () => {},
+			revolution: { selectedAxis: () => undefined, axisFromPick: (ref: unknown) => ref, axisGeometry: () => undefined },
 			view: {
 				setSweepSelection: () => {}, setSweepPreview: () => {}, setExtrudeGizmo: () => {}, setRevolveSelection: () => {}, setRevolveGizmo: () => {}, setPathEdgesFirst: () => {},
 				setAxisPickSource: (source: string) => axisSources.push(source),
 				openEdges: () => corners.map((corner, i) => ({ edge: border(i), ends: [corner, corners[(i + 1) % 4]] })),
-				edgeSmoothChain: (pick: unknown) => [pick], edgeEndpoints: () => undefined,
+				edgeSmoothChain: (pick: unknown) => [pick], edgeEndpoints: () => undefined, edgeLine: () => undefined,
 			},
 			updateInspector: () => controller.sync(),
 		};
@@ -304,6 +306,116 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		assert.deepEqual(lofted.profiles.map(profile => profile.map(item => item.kind === 'sketch' && item.sketch)), [[2, 2, 2, 2], [1, 1, 1, 1]]);
 		assert.equal(workspace.tool, 'select');
 
+		// A construction spline can be picked, deselected and picked again as a loft profile.
+		controller.begin('surfaceLoft');
+		assert.equal(controller.pickingPath, true);
+		pick(3, rail.curves[0]);
+		for (const id of [20, 20, 21, 20]) controller.pickCurve({ kind: 'construction', id });
+		assert.equal(rows('surface-loft-profile-list')[1].children[1].textContent, 'Upper rim · 1 curve');
+		answer();
+		const { step: skin } = sent.at(-1)!;
+		assert.ok(skin.kind === 'surface_loft' && skin.profiles[1].curves[0].kind === 'space');
+		submit('surface-loft-settings');
+		assert.deepEqual((document.features.at(-1) as SurfaceLoftFeature).profiles[1], [{ kind: 'construction', id: 20 }]);
+
+		// Patch and Ruled take a construction spline too, and another click drops it.
+		for (const [tool, form] of [['patch', 'patch-settings'], ['ruled', 'ruled-settings']] as const) {
+			controller.begin(tool);
+			assert.equal(controller.pickingPath, true);
+			for (const id of [20, 20, 21]) controller.pickCurve({ kind: 'construction', id });
+			assert.deepEqual(controller.path, []);
+			controller.pickCurve({ kind: 'construction', id: 20 });
+			assert.deepEqual(controller.path, [{ kind: 'construction', id: 20 }]);
+			if (tool === 'ruled') {
+				control('ruled-mode').value = 'direction' as never;
+				control('ruled-pick-axis').onclick!();
+				assert.equal(controller.pickingPath, false, 'A click picks the axis now');
+				controller.pickAxis({ kind: 'global', axis: 'Z' } as never);
+				control('ruled-distance').value = '10' as never;
+				control('ruled-angle').value = '0' as never;
+			}
+			answer();
+			const { step } = sent.at(-1)!;
+			assert.ok(step.kind === 'patch' ? step.boundary[0].kind === 'space' : step.kind === 'ruled' && step.edges[0].kind === 'space');
+			submit(form);
+			const made = document.features.at(-1)!;
+			assert.deepEqual(made.kind === 'patch' ? made.boundary : made.kind === 'ruled' && made.edges, [{ kind: 'construction', id: 20 }]);
+			workspace.tool = 'select';
+		}
+
+		// An edge or a spline takes the place of sketch curves as the profile of Revolve and Sweep, and the other way round.
+		controller.begin('surfaceRevolve');
+		pick(1, low.curves[0]);
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		assert.deepEqual(controller.path, [{ kind: 'construction', id: 20 }]);
+		pick(1, low.curves[0]);
+		assert.ok(controller.path.every(item => item.kind === 'sketch'));
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		control('surface-revolve-pick-axis').onclick!();
+		controller.pickAxis({ kind: 'global', axis: 'Z' } as never);
+		control('surface-revolve-extent').value = 'partial' as never;
+		control('surface-revolve-direction').value = 'one' as never;
+		control('surface-revolve-angle').value = '90' as never;
+		control('surface-revolve-pick-curves').onclick!();
+		answer();
+		const turnedStep = sent.at(-1)!.step;
+		assert.ok(turnedStep.kind === 'surface_revolution' && turnedStep.curves.length === 0 && turnedStep.profile?.[0].kind === 'space' && turnedStep.profile[0].name === 'spline:20' && !turnedStep.plane);
+		submit('surface-revolve-settings');
+		const turned = document.features.at(-1)!;
+		assert.ok(turned.kind === 'surface_revolution');
+		assert.deepEqual([turned.sketch, turned.curves, turned.profile], [null, [], [{ kind: 'construction', id: 20 }]]);
+		workspace.tool = 'select';
+		controller.begin('surfaceRevolve', turned);
+		assert.deepEqual(controller.path, [{ kind: 'construction', id: 20 }]);
+		workspace.tool = 'select';
+
+		controller.begin('surfaceSweep');
+		assert.equal(controller.pickingPath, true);
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		control('surface-sweep-pick-path').onclick!();
+		pick(3, rail.curves[0]);
+		answer();
+		const carried = sent.at(-1)!.step;
+		assert.ok(carried.kind === 'surface_sweep' && carried.profile?.length === 1 && carried.path.length > 0);
+		submit('surface-sweep-settings');
+		const swung = document.features.at(-1) as SurfaceSweepFeature;
+		assert.deepEqual([swung.sketch, swung.profile, swung.path], [null, [{ kind: 'construction', id: 20 }], refs(3, rail.curves)]);
+		workspace.tool = 'select';
+
+		// Edges of a body make a profile too, alone or with a spline.
+		const rims = [0, 1].map(index => ({ kind: 'edge' as const, body: 7, edge: border(index) }));
+		controller.begin('surfaceRevolve');
+		control('surface-revolve-chain').checked = false as never;
+		pick(1, low.curves[0]);
+		for (const rim of rims) controller.pickCurve(rim);
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		assert.deepEqual(controller.path, [...rims, { kind: 'construction', id: 20 }]);
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		control('surface-revolve-pick-axis').onclick!();
+		controller.pickAxis({ kind: 'global', axis: 'Z' } as never);
+		control('surface-revolve-pick-curves').onclick!();
+		answer();
+		const rimStep = sent.at(-1)!.step;
+		assert.ok(rimStep.kind === 'surface_revolution' && !rimStep.plane && rimStep.curves.length === 0);
+		assert.deepEqual(rimStep.profile?.map(item => item.kind), ['edge', 'edge']);
+		submit('surface-revolve-settings');
+		const rounded = document.features.at(-1)!;
+		assert.ok(rounded.kind === 'surface_revolution');
+		assert.deepEqual(rounded.profile, rims);
+		control('surface-revolve-chain').checked = true as never;
+		workspace.tool = 'select';
+
+		// Selected edges are the profile of a Revolve; to a Sweep they may as well be the path.
+		const selected = workspace as { selectedEdges: unknown[] };
+		selected.selectedEdges = rims.map(({ body, edge }) => ({ body, edge }));
+		controller.begin('surfaceRevolve');
+		assert.ok(controller.path.length > 0 && controller.path.every(item => item.kind === 'edge'));
+		workspace.tool = 'select';
+		controller.begin('surfaceSweep');
+		assert.deepEqual(controller.path, []);
+		selected.selectedEdges = [];
+		workspace.tool = 'select';
+
 		// Without the chain a profile grows curve by curve, and another click takes a curve out of it.
 		controller.begin('surfaceLoft');
 		control('surface-loft-chain').checked = false as never;
@@ -323,13 +435,10 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		const swept = document.features.at(-1) as SurfaceSweepFeature;
 		assert.deepEqual([swept.kind, swept.sketch, swept.curves.length, swept.path, swept.endScale], ['surface_sweep', 1, 4, refs(3, rail.curves), 1]);
 
-		// A spline is a path, and not a curve to sweep.
+		// A spline may be a path too.
 		workspace.tool = 'select';
 		controller.begin('surfaceSweep');
 		pick(1, low.curves[0]);
-		assert.equal(controller.pickingPath, false);
-		assert.ok(controller.pickCurve({ kind: 'construction', id: 20 }));
-		assert.deepEqual(controller.path, []);
 		control('surface-sweep-pick-path').onclick!();
 		assert.equal(controller.pickingPath, true);
 		for (const id of [20, 20, 21, 20]) controller.pickCurve({ kind: 'construction', id });

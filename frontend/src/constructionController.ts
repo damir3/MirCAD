@@ -449,7 +449,11 @@ export class ConstructionController {
 		switch (workspace.tool) {
 			case 'sweep': return pathSplines(workspace.sweeping.sweepPath);
 			case 'primitive': return pathSplines(workspace.primitiveDraft?.path ?? []);
-			case 'surfaceSweep': return pathSplines(workspace.surfaceTools.path);
+			case 'surfaceLoft':
+			case 'surfaceRevolve':
+			case 'surfaceSweep':
+			case 'ruled':
+			case 'patch': return pathSplines(workspace.surfaceTools.path);
 			case 'pathPattern': return pathSplines(workspace.pathPatternToolController.pathEdit?.path ?? []);
 			default: return [];
 		}

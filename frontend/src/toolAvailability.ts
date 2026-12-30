@@ -62,11 +62,12 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	sheetRule: [],
 	// A surface needs only curves, not a closed profile.
 	surfaceExtrude: [{ sketches: 1 }],
-	surfaceRevolve: [{ sketches: 1 }],
-	surfaceSweep: [{ sketches: 1 }],
-	surfaceLoft: [{ sketches: 1, bodies: 1 }],
-	ruled: [{ sketches: 1, bodies: 1 }],
-	patch: [{ sketches: 1, bodies: 1 }],
+	surfaceRevolve: [{ sketches: 1, bodies: 1, splines: 1 }],
+	// A spline as the profile needs a path too: a sketch, an edge or another spline.
+	surfaceSweep: [{ sketches: 1, bodies: 1, splines: 1 }, { sketches: 1, bodies: 1, splines: 2 }],
+	surfaceLoft: [{ sketches: 1, bodies: 1, splines: 2 }],
+	ruled: [{ sketches: 1, bodies: 1, splines: 1 }],
+	patch: [{ sketches: 1, bodies: 1, splines: 1 }],
 	stitch: [{ surfaces: 2 }],
 	unstitch: [{ bodies: 1 }],
 	reverseNormal: [{ surfaces: 1 }],

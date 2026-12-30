@@ -2846,6 +2846,21 @@ button.mircad-ordered-label {
   cursor: default;
 }
 
+/* The table scrolls under its column titles; the header, errors and buttons stay in place. */
+.mircad-parameters .param-table-container {
+  min-height: 0;
+  overflow-y: auto;
+  scroll-padding-top: 36px;
+}
+
+.mircad-parameters .param-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* A collapsed border would scroll away with the rows. */
+  box-shadow: inset 0 -1px var(--border-color);
+}
+
 .mircad-parameters .param-table th:nth-child(2) {
   width: 32%;
 }

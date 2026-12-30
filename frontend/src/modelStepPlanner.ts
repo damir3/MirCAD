@@ -12,7 +12,7 @@ import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep
 import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, flangeStep, flatPatternStep, hemStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, refoldStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep, unfoldStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { primitiveStepShape, type GearShape } from './primitives';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, followsPath, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, pathSplines, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, followsPath, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis, takesSplines } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
 import { bendStep, lostPathSpline, surfaceStep } from './surfaceCurves';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
@@ -382,21 +382,22 @@ export async function prepareModelSteps(
 			if (incomplete) break;
 			continue;
 		}
-		// A path takes its splines as they are on the model made so far, not as later operations leave them.
+		// A path or surface takes its splines as they are on the model made so far, not as later operations leave them.
 		const splines = new Map<number, SplineGeometry>();
-		if (followsPath(feature) && points.length) {
+		if ((followsPath(feature) || takesSplines(feature)) && points.length) {
+			const inputs = points.filter(point => point.kind === 'construction');
 			try {
 				const resolver = await pointResolver(feature);
 				if (!context.isCurrent() || !resolver) return;
-				for (const { id } of pathSplines(feature.path)) {
+				for (const { id } of inputs) {
 					const geometry = resolver.item(id)?.geometry;
 					if (geometry?.kind === 'curve') splines.set(id, geometry);
 				}
 			} catch {
 				if (!context.isCurrent()) return;
 			}
-			if (pathSplines(feature.path).some(({ id }) => !splines.has(id))) {
-				block(feature, lostPathSpline);
+			if (inputs.some(({ id }) => !splines.has(id))) {
+				block(feature, takesSplines(feature) ? 'A spline of the surface is unavailable. Check its points and tangents.' : lostPathSpline);
 				if (!validateGeometry) chain.block(feature);
 				continue;
 			}

@@ -156,6 +156,9 @@ impl Part {
         {
             return Err("The revolution must sweep more than 0° and at most 360°.".into());
         }
+        if !step.profile.is_empty() {
+            return self.revolve_spatial(step);
+        }
         if step.support.is_some() && step.plane.is_some() {
             return Err("A face sketch cannot also use a separate plane.".into());
         }

@@ -654,6 +654,8 @@ pub(super) fn sweep_with_stations(
     orientation: SweepOrientation,
     twist_deg: f64,
     end_scale: f64,
+    // Whether the profile lies in `plane`; if not, the plane only says which way it faces.
+    flat: bool,
 ) -> Result<(Body, Option<Plane>), String> {
     let twist_rad = twist_deg.to_radians();
     let count = ((twist_deg.abs() / 15.0).ceil() as usize * 2)
@@ -718,7 +720,7 @@ pub(super) fn sweep_with_stations(
         }
     } else {
         for &(_, t, _) in samples.iter().skip(1) {
-            if dot(normal, t).abs() < 1e-3 {
+            if flat && dot(normal, t).abs() < 1e-3 {
                 return Err(
                     "With Parallel orientation, the path cannot run tangent to the profile plane."
                         .into(),
@@ -839,7 +841,16 @@ fn sweep_loop_along_path(
             return Ok((body, end_plane));
         }
         // Fallback to station sweep when sweep_placed declines (e.g. undecided curve shape).
-        return sweep_with_stations(&profile_curves, plane, path, ends, orientation, 0.0, 1.0);
+        return sweep_with_stations(
+            &profile_curves,
+            plane,
+            path,
+            ends,
+            orientation,
+            0.0,
+            1.0,
+            true,
+        );
     }
 
     if !is_closed {
@@ -901,5 +912,6 @@ fn sweep_loop_along_path(
         orientation,
         twist_deg,
         end_scale,
+        true,
     )
 }

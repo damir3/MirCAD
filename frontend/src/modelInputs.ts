@@ -268,7 +268,7 @@ export function splinePoints({ path }: SplineGeometry): Point3[] {
 	return path.outline().map(({ point }) => point);
 }
 
-function splineStep({ curve }: SplineGeometry): SweepPathStep {
+export function splineStep({ curve }: SplineGeometry): Extract<SweepPathStep, { kind: 'space' }> {
 	return { kind: 'space', segments: curve.flatMap(segment => segment.type === 'cubic' ? [[segment.p0, segment.p1, segment.p2, segment.p3]] : []) };
 }
 

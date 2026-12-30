@@ -275,6 +275,35 @@
 			}
 		}
 	},
+	"propeller.mircad": {
+		"1 Propeller": {
+			"13": {
+				"volume": 14241644.7
+			}
+		}
+	},
+	"ribbon-lamp.mircad": {
+		"1 Ribbon Lamp": {
+			"3": {
+				"area": 92050.7051
+			},
+			"4": {
+				"volume": 132125.618
+			},
+			"13": {
+				"volume": 23938.9691
+			},
+			"15": {
+				"area": 12317.0919
+			},
+			"16": {
+				"volume": 11953.4895
+			},
+			"18": {
+				"volume": 2225.4437
+			}
+		}
+	},
 	"robot-arms.mircad": {
 		"1 Base": {
 			"1": {

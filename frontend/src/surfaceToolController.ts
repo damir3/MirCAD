@@ -13,15 +13,15 @@ import { revolveAxisSourceControl } from './revolveController';
 import type { AxisRef, ContourFlangeFeature, CurveFeature, CurveRef, ExtentType, Feature, PatchFeature, PatchSide, RevolveDirection, RuledFeature, SketchFeature, SurfaceExtrusionFeature, SurfaceLoftFeature, SurfaceRevolutionFeature, SurfaceSweepFeature, SweepPathRef } from './project';
 import type { ExtrudeSide } from './extrudeGizmo';
 import type { Coordinates, Segment } from './sketchProtocol';
-import { curvesAnchor, isOneChain, joinedChain, joins, outwardFlip, surfaceStep, surfaceSweepPath, type PlacedSketch } from './surfaceCurves';
+import { curvesAnchor, isOneChain, joinedChain, joins, meridian, outwardFlip, surfaceStep, surfaceSweepPath, type PlacedSketch } from './surfaceCurves';
 import type { AxisPick, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyMaterials' | 'bodyName' | 'canReferenceProfileFeature' | 'checkpoint' | 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber'
+	| 'bodyMaterials' | 'bodyName' | 'canReferenceProfileFeature' | 'checkpoint' | 'chooseSketch' | 'constructionEntry' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber'
 	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold'
 	| 'profileSelection' | 'profileSteps' | 'restoreFeatureExpressions' | 'revolution' | 'saveFeatureExpressions' | 'sceneSelection'
-	| 'selectedEdges' | 'selectedFeatureId' | 'selectedSketch' | 'selectedSketchLine' | 'sheetRules' | 'show' | 'sketchPlaneFrame'
+	| 'selectedConstructionId' | 'selectedEdges' | 'selectedFeatureId' | 'selectedSketch' | 'selectedSketchLine' | 'sheetRules' | 'show' | 'sketchPlaneFrame'
 	| 'sketchProjection' | 'sketchSession' | 'sweeping' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
@@ -39,7 +39,9 @@ export function isSurfaceTool(tool: string): tool is SurfaceTool {
 	return surfaceTools.has(tool);
 }
 
-/** Tools that take curves of one sketch only. */
+/** Tools that take body edges and splines of the construction as curves of the surface. */
+const spaceTools: ReadonlySet<SurfaceTool> = new Set<SurfaceTool>(['surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch']);
+/** Tools that take curves of one sketch only, or edges and splines in their place where `spaceTools` has them. */
 const oneSketchTools: ReadonlySet<SurfaceTool> = new Set<SurfaceTool>(['contourFlange', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep']);
 
 const continuityNames: Record<PatchContinuity, string> = { g0: 'Touch (G0)', g1: 'Tangent (G1)', g2: 'Curvature (G2)' };
@@ -57,7 +59,7 @@ interface SurfaceEdit {
 	/** The curves, but those of a Loft. Only the sides of a Patch have settings. */
 	curves: PatchSide[];
 	/** The profiles of a Loft. */
-	profiles: CurveRef[][];
+	profiles: SweepPathRef[][];
 	path: SweepPathRef[];
 	axis?: AxisRef;
 	picking: 'curves' | 'path' | 'axis';
@@ -90,6 +92,12 @@ function showPick(control: HTMLButtonElement, clear: HTMLButtonElement, count: n
 	control.setAttribute('aria-pressed', String(picking));
 	clear.hidden = !count;
 }
+
+/** The curves a saved Extrude, Revolve, Sweep or Contour Flange is made of. */
+const profileRefs = (feature: { sketch: number | null; curves: readonly string[]; profile?: readonly SweepPathRef[] }): SweepPathRef[] => [
+	...feature.sketch === null ? [] : feature.curves.map((curve): SweepPathRef => ({ kind: 'sketch', sketch: feature.sketch!, curve })),
+	...feature.profile ?? [],
+];
 
 const isSelected = (curves: readonly SweepPathRef[], ref: SweepPathRef): boolean => curves.some(item => samePathItem(item, ref));
 
@@ -201,14 +209,16 @@ export class SurfaceToolController {
 		return this.edit?.feature;
 	}
 
-	/** The path of the Sweep being edited. */
+	/** Curves to highlight in the construction list. */
 	get path(): readonly SweepPathRef[] {
-		return this.edit?.path ?? [];
+		const { edit } = this;
+		return edit ? [...edit.curves, ...edit.profiles.flat(), ...edit.path] : [];
 	}
 
-	/** Whether a click picks a part of the path of Sweep. */
+	/** Whether a click can pick a construction spline. */
 	get pickingPath(): boolean {
-		return this.edit?.tool === 'surfaceSweep' && this.edit.picking === 'path';
+		const { edit } = this;
+		return edit !== undefined && (edit.picking === 'path' || (edit.picking === 'curves' && spaceTools.has(edit.tool)));
 	}
 
 	get pickingAxis(): boolean {
@@ -285,7 +295,12 @@ export class SurfaceToolController {
 		return (this.workspace.view?.edgeSmoothChain(ref) ?? [ref]).map(({ body, edge }) => ({ kind: 'edge', body, edge }));
 	}
 
-	private endsOf(ref: CurveRef): readonly [Point3, Point3] | undefined {
+	private endsOf(ref: SweepPathRef): readonly [Point3, Point3] | undefined {
+		if (ref.kind === 'construction') {
+			const spline = this.workspace.sweeping.liveSpline(ref.id);
+			const points = spline && splinePoints(spline);
+			return points?.length ? [points[0], points[points.length - 1]] : undefined;
+		}
 		return ref.kind === 'edge' ? this.workspace.view?.edgeEndpoints(ref) : this.curvesAround(ref).find(curve => samePathItem(curve.ref, ref))?.ends;
 	}
 
@@ -294,8 +309,7 @@ export class SurfaceToolController {
 		const edit: SurfaceEdit = { tool, feature, curves: [], profiles: [], path: [], picking: 'curves' };
 		if (feature) {
 			if (feature.kind === 'surface_loft') edit.profiles = structuredClone(feature.profiles);
-			else edit.curves = structuredClone(feature.kind === 'patch' ? feature.boundary : feature.kind === 'ruled' ? feature.edges
-				: feature.curves.map((curve): CurveRef => ({ kind: 'sketch', sketch: feature.sketch, curve })));
+			else edit.curves = structuredClone(feature.kind === 'patch' ? feature.boundary : feature.kind === 'ruled' ? feature.edges : profileRefs(feature));
 			if (feature.kind === 'surface_revolution' || feature.kind === 'ruled') edit.axis = feature.axis;
 			if (feature.kind === 'surface_sweep') edit.path = structuredClone(feature.path);
 		} else if (this.workspace.tool === 'select') this.takeSelection(edit);
@@ -341,8 +355,8 @@ export class SurfaceToolController {
 		} else if (tool === 'ruled') {
 			const saved = feature?.kind === 'ruled' ? feature : undefined;
 			this.workspace.view?.setAxisPickSource('auto');
-			// Sketch curves have no face for the lines to go by.
-			this.ruledMode.value = saved?.mode ?? (edit.curves.some(item => item.kind === 'sketch') ? 'direction' : 'normal');
+			// Sketch curves and splines have no face for the lines to go by.
+			this.ruledMode.value = saved?.mode ?? (edit.curves.some(item => item.kind !== 'edge') ? 'direction' : 'normal');
 			if (this.ruledMode.value === 'direction' && !edit.axis) edit.picking = 'axis';
 			this.ruledDistance.value = String(saved?.distance ?? 10);
 			this.ruledAngle.value = String(saved?.angle ?? 0);
@@ -357,8 +371,16 @@ export class SurfaceToolController {
 		this.showHint();
 	}
 
-	/** Start on what is selected: a sketch line, a sketch whose curves make one chain, or edges. */
+	/** Start with a selected spline, sketch line, single-chain sketch or edges. */
 	private takeSelection(edit: SurfaceEdit): void {
+		// A selected spline or edge is rather the path of a Sweep than its profile.
+		if (spaceTools.has(edit.tool) && edit.tool !== 'surfaceSweep') {
+			const spline = this.workspace.sweeping.pathSpline(this.workspace.selectedConstructionId);
+			if (spline) {
+				this.take(edit, [spline]);
+				return;
+			}
+		}
 		const sketch = this.workspace.selectedSketch();
 		const line = this.workspace.selectedSketchLine;
 		// A sketch hidden after use stays selected, but its curves are not meant for the next surface.
@@ -375,7 +397,7 @@ export class SurfaceToolController {
 				const curves = this.sketchCurveList(sketch);
 				if (isOneChain(curves)) this.take(edit, curves.map(curve => curve.ref));
 			}
-		} else if (!oneSketchTools.has(edit.tool)) {
+		} else if (!oneSketchTools.has(edit.tool) || (edit.tool === 'surfaceRevolve' && edit.axis?.kind !== 'edge')) {
 			for (const edge of this.workspace.selectedEdges) {
 				const ref: CurveRef = { kind: 'edge', ...edge };
 				if (!isSelected([...edit.curves, ...edit.profiles.flat()], ref)) this.take(edit, this.chainOf(ref));
@@ -384,7 +406,7 @@ export class SurfaceToolController {
 	}
 
 	/** Adds a chain of curves that are not selected yet: as a new profile of a Loft. */
-	private take(edit: SurfaceEdit, chain: readonly CurveRef[]): void {
+	private take(edit: SurfaceEdit, chain: readonly SweepPathRef[]): void {
 		const chosen = [...edit.curves, ...edit.profiles.flat()];
 		const fresh = chain.filter(item => !isSelected(chosen, item));
 		if (edit.tool !== 'surfaceLoft') edit.curves.push(...fresh);
@@ -392,7 +414,7 @@ export class SurfaceToolController {
 	}
 
 	/** A click on a curve while a Loft takes profiles. */
-	private pickProfile(edit: SurfaceEdit, ref: CurveRef, chain: readonly CurveRef[]): void {
+	private pickProfile(edit: SurfaceEdit, ref: SweepPathRef): void {
 		const holder = edit.profiles.findIndex(profile => isSelected(profile, ref));
 		const chained = this.panels.surfaceLoft.chain.checked;
 		if (holder >= 0) {
@@ -407,7 +429,7 @@ export class SurfaceToolController {
 			const others = this.endsOf(item);
 			return others !== undefined && joins(ends, others);
 		})) last.push(ref);
-		else this.take(edit, chain);
+		else this.take(edit, chained && ref.kind !== 'construction' ? this.chainOf(ref) : [ref]);
 	}
 
 	private pickPath(edit: SurfaceEdit, ref: SweepPathRef): void {
@@ -422,8 +444,18 @@ export class SurfaceToolController {
 		if (!edit || this.workspace.tool !== edit.tool) return false;
 		if (this.workspace.documents.isOpening || edit.picking === 'axis') return true;
 		if (target.kind === 'construction') {
-			const spline = edit.picking === 'path' ? this.workspace.sweeping.pathSpline(target.id) : undefined;
-			if (spline) this.pickPath(edit, spline);
+			const spline = this.pickingPath ? this.workspace.sweeping.pathSpline(target.id) : undefined;
+			if (spline && edit.picking === 'path') this.pickPath(edit, spline);
+			else if (spline) {
+				if (edit.tool === 'surfaceLoft') this.pickProfile(edit, spline);
+				else if (isSelected(edit.curves, spline)) edit.curves = edit.curves.filter(item => !samePathItem(item, spline));
+				else {
+					// Splines take the place of sketch curves where those are of one sketch.
+					if (oneSketchTools.has(edit.tool)) edit.curves = edit.curves.filter(item => item.kind !== 'sketch');
+					this.take(edit, [spline]);
+				}
+				this.refresh();
+			}
 			return true;
 		}
 		let ref: CurveRef;
@@ -434,7 +466,7 @@ export class SurfaceToolController {
 				return true;
 			}
 			ref = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
-		} else if (edit.picking === 'curves' && oneSketchTools.has(edit.tool)) {
+		} else if (edit.picking === 'curves' && oneSketchTools.has(edit.tool) && !spaceTools.has(edit.tool)) {
 			this.workspace.show('This tool takes sketch curves. To use an edge, project it into a sketch.', true);
 			return true;
 		} else {
@@ -448,14 +480,18 @@ export class SurfaceToolController {
 			this.pickPath(edit, ref);
 			return true;
 		}
+		if (edit.tool === 'surfaceLoft') {
+			this.pickProfile(edit, ref);
+			this.refresh();
+			return true;
+		}
 		const chain = this.panels[edit.tool].chain.checked ? this.chainOf(ref) : [ref];
-		if (edit.tool === 'surfaceLoft') this.pickProfile(edit, ref, chain);
-		else if (isSelected(edit.curves, ref)) {
+		if (isSelected(edit.curves, ref)) {
 			edit.curves = edit.curves.filter(item => !isSelected(chain, item));
 		} else {
-			// Another sketch starts over where all the curves are of one.
+			// Where the curves are of one sketch or in space, another sketch or the other kind starts over.
 			if (oneSketchTools.has(edit.tool)) {
-				edit.curves = edit.curves.filter(item => item.kind === 'sketch' && ref.kind === 'sketch' && item.sketch === ref.sketch);
+				edit.curves = edit.curves.filter(item => ref.kind === 'sketch' ? item.kind === 'sketch' && item.sketch === ref.sketch : item.kind !== 'sketch');
 			}
 			this.take(edit, chain);
 		}
@@ -503,16 +539,16 @@ export class SurfaceToolController {
 		const common = { ...(edit.feature?.name ? { name: edit.feature.name } : {}), suppressed: edit.feature?.suppressed };
 		if (edit.tool === 'patch') {
 			const feature: PatchFeature = { kind: 'patch', id, ...common, boundary: edit.curves };
-			return edit.curves.length ? feature : 'Select sketch curves or edges that make a closed loop.';
+			return edit.curves.length ? feature : 'Select sketch curves, edges or splines that make a closed loop.';
 		}
 		if (edit.tool === 'surfaceLoft') {
 			const feature: SurfaceLoftFeature = { kind: 'surface_loft', id, ...common, profiles: edit.profiles };
 			return edit.profiles.length > 1 ? feature : edit.profiles.length
-				? 'Select the next profile.' : 'Select sketch curves or edges as profiles.';
+				? 'Select the next profile.' : 'Select sketch curves, edges or splines as profiles.';
 		}
 		if (edit.tool === 'ruled') {
 			const mode = this.ruledMode.value;
-			if (!edit.curves.length) return mode === 'direction' ? 'Select edges or sketch curves.' : 'Select edges of a surface or a solid.';
+			if (!edit.curves.length) return mode === 'direction' ? 'Select edges, sketch curves or splines.' : 'Select edges of a surface or a solid.';
 			if (mode === 'direction' && !edit.axis) return edit.picking === 'axis'
 				? 'Select a sketch line, a straight edge, a body face or an origin axis for the direction.' : 'Click Axis to select the direction.';
 			const distance = this.workspace.fieldNumber(this.ruledDistance), angle = this.workspace.fieldNumber(this.ruledAngle);
@@ -526,10 +562,15 @@ export class SurfaceToolController {
 		}
 		const curves = edit.curves.flatMap(item => item.kind === 'sketch' ? [item.curve] : []);
 		const sketch = edit.curves.find(item => item.kind === 'sketch')?.sketch;
-		if (sketch === undefined) return edit.tool === 'contourFlange'
+		const spatial = edit.curves.flatMap(item => item.kind === 'sketch' ? [] : [item]);
+		/** What Revolve and Sweep are made of. */
+		const profile = spatial.length ? { sketch: null, curves: [], profile: spatial } : sketch === undefined ? undefined : { sketch, curves };
+		if (!profile) return edit.tool === 'contourFlange'
 			? 'Select lines of a sketch that draw the sheet from its side, such as an L or a U. Each corner becomes a bend.'
-			: 'Select sketch curves that join end to end. A closed profile is not needed.';
+			: spaceTools.has(edit.tool) ? 'Select sketch curves, edges or splines that join end to end. A closed profile is not needed.'
+				: 'Select sketch curves that join end to end. A closed profile is not needed.';
 		if (edit.tool === 'contourFlange') {
+			if (sketch === undefined) return 'Select lines of a sketch.';
 			const { error } = this.rule;
 			if (error) return error;
 			const length = this.workspace.fieldNumber(this.flangeLength);
@@ -545,6 +586,7 @@ export class SurfaceToolController {
 			return feature;
 		}
 		if (edit.tool === 'surfaceExtrude') {
+			if (sketch === undefined) return 'Select sketch curves.';
 			const distance = this.workspace.fieldNumber(this.distance);
 			const direction = this.direction.value as ExtrudeDirection;
 			const depth2 = direction === 'two' ? this.workspace.fieldNumber(this.distance2) : 0;
@@ -563,7 +605,7 @@ export class SurfaceToolController {
 			if (!validSweepTwist(twist)) return 'Twist must be between -1440° and +1440°.';
 			if (!validSweepScale(endScale)) return 'End Scale must be between 0.01 and 100.';
 			const feature: SurfaceSweepFeature = {
-				kind: 'surface_sweep', id, ...common, sketch, curves, path: edit.path, chainSelection: this.panels.surfaceSweep.chain.checked,
+				kind: 'surface_sweep', id, ...common, ...profile, path: edit.path, chainSelection: this.panels.surfaceSweep.chain.checked,
 				orientation: this.orientation.value, twist, endScale,
 			};
 			return feature;
@@ -571,7 +613,7 @@ export class SurfaceToolController {
 		if (!edit.axis) return edit.picking === 'axis' ? 'Select the axis: a sketch line, a straight edge, a body face or an origin axis.' : 'Click Axis to select the axis of rotation.';
 		const angle = this.workspace.fieldNumber(this.angle), angle2 = this.workspace.fieldNumber(this.angle2);
 		const feature: SurfaceRevolutionFeature = {
-			kind: 'surface_revolution', id, ...common, sketch, curves, axis: edit.axis,
+			kind: 'surface_revolution', id, ...common, ...profile, axis: edit.axis,
 			extent: this.extent.value as ExtentType, direction: this.turnDirection.value as RevolveDirection,
 			angle: Number.isFinite(angle) ? angle : 360, angle2: Number.isFinite(angle2) ? angle2 : 0,
 		};
@@ -601,7 +643,7 @@ export class SurfaceToolController {
 		else if (edit.tool === 'surfaceExtrude') this.workspace.show('Drag the arrow or enter a distance. Click curves to add or remove them.');
 		else if (edit.tool === 'surfaceRevolve') this.workspace.show('Drag the angle handle or enter an angle, then select OK.');
 		else if (edit.tool === 'surfaceLoft') this.workspace.show('Select more profiles, or select OK.');
-		else if (edit.tool === 'surfaceSweep') this.workspace.show('Click curves to add or remove them, then select OK.');
+		else if (edit.tool === 'surfaceSweep') this.workspace.show('Click curves, edges or splines to add or remove them, then select OK.');
 		else if (edit.tool === 'ruled') this.workspace.show('Enter a distance or click edges, then select OK.');
 		else if (this.previewReady) this.workspace.show('The loop is closed. Select OK to create the patch.');
 		else this.workspace.show('Click more curves or edges until they close a loop, then select OK.');
@@ -732,7 +774,9 @@ export class SurfaceToolController {
 	private syncLoft(edit: SurfaceEdit): void {
 		renderOrderedList(this.loftProfiles, edit.profiles.map(profile => {
 			const [first] = profile;
-			const source = first.kind === 'edge' ? this.workspace.bodyName(first.body) : this.sketch(first.sketch)?.name ?? `Sketch ${first.sketch}`;
+			const source = first.kind === 'edge' ? this.workspace.bodyName(first.body)
+				: first.kind === 'construction' ? this.workspace.constructionEntry(first.id)?.name ?? `Spline ${first.id}`
+				: this.sketch(first.sketch)?.name ?? `Sketch ${first.sketch}`;
 			const noun = first.kind === 'edge' ? 'edge' : 'curve';
 			return { label: `${source} · ${profile.length} ${noun}${profile.length === 1 ? '' : 's'}`, onHover: this.hoverRow(edit, profile) };
 		}), {
@@ -750,8 +794,8 @@ export class SurfaceToolController {
 	}
 
 	/**
-	 * The open edges round a patch, each with the way the patch leaves its face. Sketch curves have
-	 * no face, and edges inside a body have two.
+	 * The open edges round a patch, each with the way the patch leaves its face. Sketch curves and
+	 * splines have no face, and edges inside a body have two.
 	 */
 	private syncPatch(edit: SurfaceEdit): void {
 		// A weight being typed must keep its field.
@@ -851,6 +895,20 @@ export class SurfaceToolController {
 		this.angle.min = symmetric ? '0' : '-360';
 		const axis = edit.axis && this.workspace.revolution.axisGeometry(edit.axis, plane);
 		this.workspace.view?.setRevolveSelection([], [], axis?.points, plane);
+		// Edges and splines lie in no sketch plane: the handle takes them as they pass the axis.
+		const spatial = edit.curves.flatMap(item => {
+			if (item.kind === 'edge') {
+				const line = this.workspace.view?.edgeLine(item);
+				return line ? [line] : [];
+			}
+			const spline = item.kind === 'construction' ? this.workspace.sweeping.liveSpline(item.id) : undefined;
+			return spline ? [splinePoints(spline)] : [];
+		});
+		const beside = axis?.points && spatial.length ? meridian(spatial, axis.points) : undefined;
+		if (beside) {
+			plane = beside.plane;
+			curves = [{ segments: beside.segments }];
+		}
 		const angle = this.workspace.fieldNumber(this.angle), angle2 = this.workspace.fieldNumber(this.angle2);
 		this.workspace.view?.setRevolveGizmo(plane && axis?.points && curves.length && partial ? {
 			plane, axisPoints: axis.points, direction, operation: 'new', previewBlocked: true,

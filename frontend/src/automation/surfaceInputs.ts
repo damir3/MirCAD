@@ -2,7 +2,7 @@ import { defaultStitchTolerance } from '../modelProtocol';
 import { operationFields, pick, solidOperation, type OperationInput } from './operationInput';
 import type { PartOperation } from './protocol';
 import { isFields, type Fields, type References } from './references';
-import { curvesField, pathField, sweepFields } from './solidInputs';
+import { pathField, sweepFields } from './solidInputs';
 
 const curveFields = { sketch: 'The sketch with the curves. They need not close.', curves: 'Names or ids of curves that join end to end; all of its curves when left out.' };
 const sheetFields = { bodies: 'Ids of whole surfaces.', faces: `Or single faces: ${pick}.` };
@@ -12,6 +12,20 @@ async function curveChain(input: Fields, refs: References, current: Fields): Pro
 	if (input.sketch === undefined && input.curves === undefined) return {};
 	const sketch = refs.sketchId(input.sketch ?? current.sketch);
 	return { sketch, curves: await refs.curves(sketch, input.curves, 'a surface') };
+}
+
+const profileFields = { ...curveFields, profile: `In place of sketch: body edges and splines in space that join end to end. Edges as ${pick}; a spline as { "construction": id }.` };
+
+/** Curves of one sketch, or body edges and splines of the construction in their place. */
+async function profileChain(input: Fields, refs: References, current: Fields): Promise<Fields> {
+	if (input.profile === undefined) {
+		const chain = await curveChain(input, refs, current);
+		return chain.sketch !== undefined && current.profile !== undefined ? { ...chain, profile: undefined } : chain;
+	}
+	if (input.sketch !== undefined || input.curves !== undefined) throw new Error('Give either sketch or profile.');
+	const profile = await refs.path(input.profile);
+	if (profile.some(item => item.kind === 'sketch')) throw new Error('profile takes body edges and splines: give curves of a sketch as sketch.');
+	return { profile, sketch: null, curves: [] };
 }
 
 /** Surfaces, and single faces of others. */
@@ -28,9 +42,9 @@ const onlyBodies = async (input: Fields, refs: References): Promise<Fields> => (
 async function patchSides(value: unknown, refs: References): Promise<Fields[]> {
 	const sides: Fields[] = [];
 	for (const entry of Array.isArray(value) ? value : [value]) {
-		if (!isFields(entry)) throw new Error('boundary lists curves of sketches and edges.');
+		if (!isFields(entry)) throw new Error('boundary lists curves of sketches, edges and splines.');
 		const { continuity, weight, ...path } = entry;
-		for (const ref of await refs.pathCurves(path)) sides.push({ ...ref, ...(continuity === undefined ? {} : { continuity }), ...(weight === undefined ? {} : { weight }) });
+		for (const ref of await refs.path(path)) sides.push({ ...ref, ...(continuity === undefined ? {} : { continuity }), ...(weight === undefined ? {} : { weight }) });
 	}
 	return sides;
 }
@@ -57,22 +71,22 @@ export const surfaceInputs: Record<string, OperationInput> = {
 		translate: async (input, refs, current) => ({ ...input, ...await curveChain(input, refs, current) }),
 	},
 	surface_revolution: {
-		summary: 'A surface: curves of a sketch turned around an axis.',
-		fields: { ...curveFields, axis: 'As for revolution.', angle: 'Degrees; a full turn when left out.', direction: 'one (default), symmetric, or two with angle2.' },
-		needed: [['sketch'], ['axis']],
+		summary: 'A surface: curves of a sketch, or body edges and splines, turned around an axis.',
+		fields: { ...profileFields, axis: 'As for revolution.', angle: 'Degrees; a full turn when left out.', direction: 'one (default), symmetric, or two with angle2.' },
+		needed: [['sketch', 'profile'], ['axis']],
 		example: [
 			{ op: 'add_sketch', as: 'side', plane: 'XZ', geometry: [{ arc: { from: [20, 0], through: [30, 20], to: [20, 40] } }] },
 			{ op: 'add_feature', kind: 'surface_revolution', sketch: '$side', axis: 'Z' },
 		],
 		base: () => ({ curves: [], extent: 'full', direction: 'one', angle: 360, angle2: 0 }),
 		translate: async (input, refs, current) => ({
-			...input, ...await curveChain(input, refs, current), ...(input.angle !== undefined && input.extent === undefined ? { extent: 'partial' } : {}),
+			...input, ...await profileChain(input, refs, current), ...(input.angle !== undefined && input.extent === undefined ? { extent: 'partial' } : {}),
 			...(input.axis === undefined ? {} : { axis: await refs.revolveAxis(input.axis) }),
 		}),
 	},
 	surface_loft: {
 		summary: 'A surface through chains of curves, one after another.',
-		fields: { profiles: `A list in order, two or more; each is ${curvesField}` },
+		fields: { profiles: `A list in order, two or more; each is ${pathField}` },
 		needed: [['profiles']],
 		example: [
 			line('low', 'XY', [0, 0], [40, 0]),
@@ -85,26 +99,26 @@ export const surfaceInputs: Record<string, OperationInput> = {
 			if (profiles === undefined) return input;
 			if (!Array.isArray(profiles) || profiles.length < 2) throw new Error('profiles lists two or more chains of curves.');
 			const chains: unknown[] = [];
-			for (const profile of profiles) chains.push(await refs.pathCurves(profile));
+			for (const profile of profiles) chains.push(await refs.path(profile));
 			return { ...input, profiles: chains };
 		},
 	},
 	surface_sweep: {
-		summary: 'A surface: curves of a sketch swept along a path.',
-		fields: { ...curveFields, path: pathField, ...sweepFields },
-		needed: [['sketch'], ['path']],
+		summary: 'A surface: curves of a sketch, or body edges and splines, swept along a path.',
+		fields: { ...profileFields, path: pathField, ...sweepFields },
+		needed: [['sketch', 'profile'], ['path']],
 		example: [
 			{ op: 'add_sketch', as: 'route', plane: 'XZ', geometry: [{ arc: { from: [0, 0], through: [30, 12], to: [60, 0] } }] },
 			line('section', 'YZ', [-10, 0], [10, 0]),
 			{ op: 'add_feature', kind: 'surface_sweep', sketch: '$section', path: { sketch: '$route' } },
 		],
 		base: () => ({ curves: [], path: [], chainSelection: true, orientation: 'perpendicular', twist: 0, endScale: 1 }),
-		translate: async (input, refs, current) => ({ ...input, ...await curveChain(input, refs, current), ...(input.path === undefined ? {} : { path: await refs.path(input.path) }) }),
+		translate: async (input, refs, current) => ({ ...input, ...await profileChain(input, refs, current), ...(input.path === undefined ? {} : { path: await refs.path(input.path) }) }),
 	},
 	patch: {
 		summary: 'A surface that closes a loop of curves.',
 		fields: {
-			boundary: `The curves of the loop, in any order: ${curvesField} Each entry may have continuity: g0 (default) touches the surface at that edge, g1 is tangent to it, g2 goes on with its curvature; and weight.`,
+			boundary: `The curves of the loop, in any order: ${pathField} Each entry may have continuity: g0 (default) touches the surface at that edge, g1 is tangent to it, g2 goes on with its curvature; and weight.`,
 		},
 		needed: [['boundary']],
 		example: [...tube, ...caps],
@@ -112,16 +126,16 @@ export const surfaceInputs: Record<string, OperationInput> = {
 		translate: async (input, refs) => ({ ...input, ...(input.boundary === undefined ? {} : { boundary: await patchSides(input.boundary, refs) }) }),
 	},
 	ruled: {
-		summary: 'Strips of straight lines from edges or curves of sketches.',
+		summary: 'Strips of straight lines from edges, curves of sketches or splines in space.',
 		fields: {
-			edges: curvesField, mode: 'normal (default) goes square to the surface at the edge, tangent goes on along it, direction goes along axis.', distance: 'How far; below zero the other way.',
+			edges: pathField, mode: 'normal (default) goes square to the surface at the edge, tangent goes on along it, direction goes along axis. A sketch curve or a spline takes only direction.', distance: 'How far; below zero the other way.',
 			angle: 'Tilts the strip, in degrees.', axis: 'With mode direction: as for revolution.', alternate: 'true takes the other face at an edge between two.',
 		},
 		needed: [['edges'], ['distance']],
 		example: [...sheet, { op: 'add_feature', kind: 'ruled', edges: { body: '$sheet', near: [20, 0, 20] }, mode: 'normal', distance: 10 }],
 		base: () => ({ edges: [], mode: 'normal', distance: 10, angle: 0 }),
 		translate: async (input, refs) => ({
-			...input, ...(input.edges === undefined ? {} : { edges: await refs.pathCurves(input.edges) }), ...(input.axis === undefined ? {} : { axis: await refs.revolveAxis(input.axis) }),
+			...input, ...(input.edges === undefined ? {} : { edges: await refs.path(input.edges) }), ...(input.axis === undefined ? {} : { axis: await refs.revolveAxis(input.axis) }),
 			...(input.axis !== undefined && input.mode === undefined ? { mode: 'direction' } : {}),
 		}),
 	},

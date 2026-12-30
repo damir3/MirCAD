@@ -60,8 +60,11 @@ impl Part {
             if side.continuity == PatchContinuity::G0 {
                 continue;
             }
-            if matches!(side.curve.curve, SweepPathItem::Sketch { .. }) {
-                return Err("A sketch curve has no face to run on from. Choose G0 for it.".into());
+            if !matches!(side.curve.curve, SweepPathItem::Edge { .. }) {
+                return Err(
+                    "A sketch curve or a spline has no face to run on from. Choose G0 for it."
+                        .into(),
+                );
             }
             if !(MIN_STRENGTH..=MAX_STRENGTH).contains(&side.weight) {
                 return Err(format!(

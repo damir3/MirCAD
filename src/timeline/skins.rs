@@ -1,28 +1,38 @@
 //! Loft and Sweep as surfaces: sheets without ends, over curves that join end to end.
 
 use std::collections::HashSet;
+use std::f64::consts::{PI, TAU};
 
 use solidcore_ops::Body;
+use solidcore_ops::sweep::{Affine, revolve};
 use solidcore_ops::sweep::{
     Curve as SweepCurve, Ends, LoftLeave, SweepFrame, loft_sheet_leaving, sweep_placed,
 };
-use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep, Loop};
+use solidcore_record::{Plane, Vec3};
 
 use crate::model::{at, is_surface};
-use crate::sweep_follow::{IDENTITY, has_corners, place, start_at_profile, sweep_follow_sheet};
+use crate::sweep_follow::{
+    IDENTITY, has_corners, place, placed_curve, rotation_about, start_at_profile,
+    sweep_follow_sheet,
+};
 
 use super::math::{cross, dot, magnitude, mat_mul_vec, rotation_mat, unit};
 use super::naming::{edge_middle, finish_surface, is_open};
 use super::patch::{PatchSide, cut_in_two, in_a_chain, joined, length};
 use super::profile::{CurveSide, merge_curve_arcs, seg_point};
-use super::steps::{SurfaceLoftStep, SurfaceSweepStep, SweepOrientation};
+use super::steps::{
+    SurfaceCurve, SurfaceLoftStep, SurfaceRevolutionStep, SurfaceSweepStep, SweepOrientation,
+    SweepPathItem,
+};
 use super::surfaces::{chain, ends, placed};
 use super::sweep::{
     assemble_sweep_path, eval_sweep_curve, reverse_sweep_curve, sweep_with_stations,
 };
 use super::{ModelBody, Part};
 
+/// How far apart, in mm, points that are the same are.
+const JOIN: f64 = 1e-3;
 /// The most curves a section of a loft may have.
 const MAX_CURVES: usize = 200;
 /// The turn, as a cosine, within which a curve closed on itself has no corner: one degree.
@@ -84,32 +94,135 @@ impl Part {
             return Err("These profiles close into a solid. Loft them in Model.".into());
         }
 
-        let first = &sections[0];
-        let mut ids: Vec<&str> = Vec::new();
-        for side in first {
-            if !ids.contains(&side.name.as_str()) {
-                ids.push(&side.name);
-            }
+        let Named { ids, starts, stops } = named(&sections[0], closed);
+        let strips = strips(&body, &starts, stops)?;
+        let mut body = finish_surface(step.id.into(), body, None, step.id, &[], &strips.borders)?;
+        body.name_walls(step.id, strips.walls, &ids);
+        Ok(body)
+    }
+
+    /// The edges and splines chosen in place of sketch curves, in the order they run along
+    /// their one chain; and whether the chain closes.
+    fn spatial_profile(
+        &self,
+        chosen: &[SurfaceCurve],
+        curves: &[CurveSide],
+    ) -> Result<(Vec<PatchSide>, bool), String> {
+        let flat = |item: &SurfaceCurve| matches!(item.curve, SweepPathItem::Sketch { .. });
+        if !curves.is_empty() || chosen.iter().any(flat) {
+            return Err(
+                "Choose either curves of a sketch, or edges and splines as the profile.".into(),
+            );
         }
-        let starts: Vec<(usize, [Vec3; 3])> = first
+        let (sides, closed) = in_a_chain(self.surface_curves(chosen)?)
+            .map_err(|error| format!("The profile: {error}"))?;
+        if sides.len() > MAX_CURVES {
+            return Err("The profile has too many curves.".into());
+        }
+        Ok((sides, closed))
+    }
+
+    /// The walls a chain of curves in space sweeps about an axis, named as those of a loft are:
+    /// `start` and `end` are the open edges where a turn that is not whole begins and stops.
+    pub(super) fn revolve_spatial(&self, step: SurfaceRevolutionStep) -> Result<ModelBody, String> {
+        if step.support.is_some() || step.plane.is_some() {
+            return Err("Edges and splines have no sketch plane.".into());
+        }
+        let (sides, closed) = self.spatial_profile(&step.profile, &step.curves)?;
+        // With no sketch plane, the axis is taken as it lies.
+        let (origin, axis) = self.axis_line(step.axis, Plane::XY)?;
+        check_turned(&sides, closed, origin, axis, step.sweep_angle.to_radians())?;
+
+        let motion = rotation_about(origin, axis, step.start_angle.to_radians());
+        let profile: Vec<SweepCurve> = sides
             .iter()
-            .map(|side| {
-                let curve = ids.iter().position(|id| *id == side.name).unwrap_or(0);
-                (
-                    curve,
-                    [0.0, 0.5, 1.0].map(|s| eval_sweep_curve(&side.curve, s).0),
-                )
-            })
+            .map(|side| placed_curve(&side.curve, &motion))
             .collect();
-        let stops = (!closed).then(|| {
-            // Named by the ends of the curves, whichever way the chain runs.
-            let [begin, finish] = tips(first);
-            let last = first[first.len() - 1].reversed;
-            [
-                (if first[0].reversed { "to" } else { "from" }, begin),
-                (if last { "from" } else { "to" }, finish),
-            ]
-        });
+        let body = revolve(
+            &profile,
+            origin.into(),
+            axis.into(),
+            step.sweep_angle.to_radians(),
+            false,
+        )
+        .map_err(at("Revolve curves"))?;
+        if !is_surface(&body)? {
+            return Err(
+                "These curves close into a solid. Turn them through less than 360°.".into(),
+            );
+        }
+        let Named { ids, starts, stops } = named(&sides, closed);
+        let turned = |point| place(&motion, point);
+        let starts: Vec<_> = starts
+            .into_iter()
+            .map(|(curve, points)| (curve, points.map(turned)))
+            .collect();
+        let stops = stops.map(|stops| stops.map(|(name, point)| (name, turned(point))));
+        let strips = strips(&body, &starts, stops)?;
+        let mut body = finish_surface(step.id.into(), body, None, step.id, &[], &strips.borders)?;
+        body.name_walls(step.id, strips.walls, &ids);
+        Ok(body)
+    }
+
+    /// The surface a chain of curves in space sweeps along a path, named as that of a loft is.
+    fn sweep_spatial(&self, step: &SurfaceSweepStep) -> Result<ModelBody, String> {
+        if step.support.is_some() || step.plane.is_some() {
+            return Err("Edges and splines have no sketch plane.".into());
+        }
+        let (sides, closed_profile) = self.spatial_profile(&step.profile, &step.curves)?;
+        let profile: Vec<SweepCurve> = sides.iter().map(|side| side.curve.clone()).collect();
+        let near = |point: Vec3| {
+            samples(&sides)
+                .map(|sample| magnitude(sample - point))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let center = middle(&sides);
+
+        let raw = self.sweep_path(&step.path, step.chain_selection)?;
+        let (mut path, closed) = assemble_sweep_path(raw, Plane::XY, center)?;
+        let station = |path: &[SweepCurve], index: usize, s: f64| eval_sweep_curve(&path[index], s);
+        // The profile has no plane of its own: the path starts where it comes nearest to it,
+        // and the plane square to the path there stands for the profile's.
+        if !closed
+            && near(station(&path, path.len() - 1, 1.0).0) + 1e-4 < near(station(&path, 0, 0.0).0)
+        {
+            path.reverse();
+            path.iter_mut().for_each(reverse_sweep_curve);
+        }
+        let (origin, tangent) = if closed {
+            (0..path.len())
+                .flat_map(|index| (0..64).map(move |k| (index, f64::from(k) / 64.0)))
+                .map(|(index, s)| station(&path, index, s))
+                .min_by(|a, b| magnitude(a.0 - center).total_cmp(&magnitude(b.0 - center)))
+                .ok_or("Select a path to sweep along.")?
+        } else {
+            station(&path, 0, 0.0)
+        };
+        let across = if tangent.x.abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let x = unit(cross(tangent, across)).ok_or("Invalid sweep path tangent.")?;
+        let plane = Plane {
+            origin,
+            x,
+            y: cross(tangent, x),
+        };
+        if closed {
+            path = start_at_profile(path, plane, origin)?;
+        }
+        let (body, start) = swept(step, &profile, plane, &path, closed, false)?;
+        if !is_surface(&body)? {
+            return Err("These curves close into a solid, not a surface.".into());
+        }
+        let Named { ids, starts, stops } = named(&sides, closed_profile);
+        let moved = |point| place(&start, point);
+        let starts: Vec<_> = starts
+            .into_iter()
+            .map(|(curve, points)| (curve, points.map(moved)))
+            .collect();
+        let stops = stops.map(|stops| stops.map(|(name, point)| (name, moved(point))));
         let strips = strips(&body, &starts, stops)?;
         let mut body = finish_surface(step.id.into(), body, None, step.id, &[], &strips.borders)?;
         body.name_walls(step.id, strips.walls, &ids);
@@ -131,6 +244,9 @@ impl Part {
         if step.path.is_empty() {
             return Err("Select a path to sweep along.".into());
         }
+        if !step.profile.is_empty() {
+            return self.sweep_spatial(step);
+        }
         let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
         let curves: Vec<CurveSide> = step.curves.iter().cloned().map(merge_curve_arcs).collect();
         let chain = chain(&curves, "sweep")?;
@@ -149,48 +265,7 @@ impl Part {
         if closed {
             path = start_at_profile(path, plane, center)?;
         }
-        let plain = step.twist.abs() <= 1e-6 && (step.end_scale - 1.0).abs() <= 1e-6;
-        let square = step.orientation == SweepOrientation::Perpendicular;
-        if closed && !plain {
-            return Err("A surface along a closed path takes no Twist and no End Scale.".into());
-        }
-        if plain
-            && !square
-            && path
-                .iter()
-                .any(|part| profile.iter().any(|curve| along(curve, part)))
-        {
-            return Err(
-                "A curve runs along a straight part of the path, where it makes no \
-                        surface. Use the Perpendicular orientation, or another curve."
-                    .into(),
-            );
-        }
-        if !plain && square && has_corners(&path, closed) {
-            return Err(
-                "Twist and End Scale need a path without corners. Round its corners, or use \
-                 the Parallel orientation."
-                    .into(),
-            );
-        }
-        let (body, start) = if plain && square {
-            sweep_follow_sheet(&profile, plane, &path, closed)?
-        } else if plain {
-            let swept = sweep_placed(&profile, &path, SweepFrame::Translate, false)
-                .map_err(at("Sweep curves"))?;
-            (swept.0, IDENTITY)
-        } else {
-            let swept = sweep_with_stations(
-                &profile,
-                plane,
-                &path,
-                Ends::Open,
-                step.orientation,
-                step.twist,
-                step.end_scale,
-            )?;
-            (swept.0, IDENTITY)
-        };
+        let (body, start) = swept(step, &profile, plane, &path, closed, true)?;
         if !is_surface(&body)? {
             return Err("These curves close into a solid. Sweep their profile in Model.".into());
         }
@@ -215,6 +290,201 @@ impl Part {
         body.name_walls(step.id, strips.walls, &ids);
         Ok(body)
     }
+}
+
+/// Refuses curves that would make no surface about the axis, or one that runs through itself.
+/// Sampled, so a touch between two samples goes unseen.
+fn check_turned(
+    sides: &[PatchSide],
+    closed: bool,
+    origin: Vec3,
+    axis: Vec3,
+    sweep: f64,
+) -> Result<(), String> {
+    const STEPS: u32 = 48;
+    // Each point as its place along the axis, its distance from it and its angle about it.
+    let across = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let u = unit(cross(axis, across)).ok_or("Invalid revolution axis.")?;
+    let v = cross(axis, u);
+    let mut pieces: Vec<[[f64; 3]; 2]> = Vec::new();
+    for side in sides {
+        let mut before = None;
+        let mut farthest: f64 = 0.0;
+        for k in 0..=STEPS {
+            let off = eval_sweep_curve(&side.curve, f64::from(k) / f64::from(STEPS)).0 - origin;
+            let (x, y) = (dot(off, u), dot(off, v));
+            let here = [dot(off, axis), x.hypot(y), y.atan2(x)];
+            farthest = farthest.max(here[1]);
+            if let Some(before) = before {
+                pieces.push([before, here]);
+            }
+            before = Some(here);
+        }
+        if farthest <= JOIN {
+            return Err("A curve to revolve lies on the axis. Leave it out.".into());
+        }
+    }
+    // The curve may end on the axis, but not cross or touch it on the way.
+    for (index, piece) in pieces.iter().enumerate() {
+        let end_of_chain = !closed && index + 1 == pieces.len();
+        if piece[1][1] <= JOIN && !end_of_chain {
+            return Err(
+                "The axis cannot cross the curves. Move the axis or choose other ones.".into(),
+            );
+        }
+    }
+    // Where two parts of the curve come to one circle about the axis, within the turn, the
+    // surface runs through itself. A curve in a plane square to the axis folds over itself
+    // where it comes nearer to the axis again.
+    let turn = |a: f64, b: f64| (b - a + PI).rem_euclid(TAU) - PI;
+    for (i, &[a, b]) in pieces.iter().enumerate() {
+        for (j, &[c, d]) in pieces.iter().enumerate().skip(i + 2) {
+            if closed && i == 0 && j + 1 == pieces.len() {
+                continue;
+            }
+            let (r, s) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+            let Some([t, w]) = meet(r, s, [c[0] - a[0], c[1] - a[1]]) else {
+                continue;
+            };
+            let between = turn(a[2] + turn(a[2], b[2]) * t, c[2] + turn(c[2], d[2]) * w);
+            if between.abs() <= sweep + 1e-9 {
+                return Err(
+                    "The surface would run through itself. Turn it less, or move the axis.".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where the segment along `r` and that along `s`, which starts `apart` from it, have a point
+/// in common, as shares of each.
+fn meet(r: [f64; 2], s: [f64; 2], apart: [f64; 2]) -> Option<[f64; 2]> {
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let (long_r, long_s) = (dot(r, r).sqrt(), dot(s, s).sqrt());
+    if long_r <= 1e-9 || long_s <= 1e-9 {
+        return None;
+    }
+    let turn = cross(r, s);
+    if turn.abs() > 1e-9 * long_r * long_s {
+        let t = cross(apart, s) / turn;
+        let w = cross(apart, r) / turn;
+        return ((0.0..1.0).contains(&t) && (0.0..1.0).contains(&w)).then_some([t, w]);
+    }
+    // Along one line they may run over each other.
+    if cross(apart, r).abs() > JOIN * long_r {
+        return None;
+    }
+    let ends = [apart, [apart[0] + s[0], apart[1] + s[1]]].map(|end| dot(end, r) / dot(r, r));
+    let (from, to) = (ends[0].min(ends[1]).max(0.0), ends[0].max(ends[1]).min(1.0));
+    (to - from > 1e-6).then(|| {
+        let t = 0.5 * (from + to);
+        let off = [r[0] * t - apart[0], r[1] * t - apart[1]];
+        [t, dot(off, s) / dot(s, s)]
+    })
+}
+
+/// Carries a profile along `path` as `step` says; and the map from the profile to where the
+/// surface starts. A `flat` profile lies in `plane`.
+fn swept(
+    step: &SurfaceSweepStep,
+    profile: &[SweepCurve],
+    plane: Plane,
+    path: &[SweepCurve],
+    closed: bool,
+    flat: bool,
+) -> Result<(Body, Affine), String> {
+    let plain = step.twist.abs() <= 1e-6 && (step.end_scale - 1.0).abs() <= 1e-6;
+    let square = step.orientation == SweepOrientation::Perpendicular;
+    if closed && !plain {
+        return Err("A surface along a closed path takes no Twist and no End Scale.".into());
+    }
+    if plain
+        && !square
+        && path
+            .iter()
+            .any(|part| profile.iter().any(|curve| along(curve, part)))
+    {
+        return Err(
+            "A curve runs along a straight part of the path, where it makes no \
+                        surface. Use the Perpendicular orientation, or another curve."
+                .into(),
+        );
+    }
+    if plain && square && !flat && has_corners(path, closed) {
+        return Err(
+            "Curves in space can be carried square to the path only along one without corners. \
+                 Round its corners, or use the Parallel orientation."
+                .into(),
+        );
+    }
+    if !plain && square && has_corners(path, closed) {
+        return Err(
+            "Twist and End Scale need a path without corners. Round its corners, or use \
+                 the Parallel orientation."
+                .into(),
+        );
+    }
+    Ok(if plain && square {
+        sweep_follow_sheet(profile, plane, path, closed)?
+    } else if plain {
+        let swept = sweep_placed(profile, path, SweepFrame::Translate, false)
+            .map_err(at("Sweep curves"))?;
+        (swept.0, IDENTITY)
+    } else {
+        let swept = sweep_with_stations(
+            profile,
+            plane,
+            path,
+            Ends::Open,
+            step.orientation,
+            step.twist,
+            step.end_scale,
+            flat,
+        )?;
+        (swept.0, IDENTITY)
+    })
+}
+
+/// What names the faces and the open edges of a sheet that a chain of chosen curves was
+/// carried into.
+struct Named<'a> {
+    /// The chosen curves, each once.
+    ids: Vec<&'a str>,
+    /// Of each side of the chain: the number of its curve, and its first, middle and last point.
+    starts: Vec<(usize, [Vec3; 3])>,
+    /// The two ends of an open chain.
+    stops: Option<[(&'static str, Vec3); 2]>,
+}
+
+fn named(sides: &[PatchSide], closed: bool) -> Named<'_> {
+    let mut ids: Vec<&str> = Vec::new();
+    for side in sides {
+        if !ids.contains(&side.name.as_str()) {
+            ids.push(&side.name);
+        }
+    }
+    let starts = sides
+        .iter()
+        .map(|side| {
+            let curve = ids.iter().position(|id| *id == side.name).unwrap_or(0);
+            (
+                curve,
+                [0.0, 0.5, 1.0].map(|s| eval_sweep_curve(&side.curve, s).0),
+            )
+        })
+        .collect();
+    let stops = (!closed).then(|| {
+        // Named by the ends of the curves, whichever way the chain runs.
+        let [begin, finish] = tips(sides);
+        let last = sides[sides.len() - 1].reversed;
+        [
+            (if sides[0].reversed { "to" } else { "from" }, begin),
+            (if last { "from" } else { "to" }, finish),
+        ]
+    });
+    Named { ids, starts, stops }
 }
 
 /// Follows curves over the sheet they were carried into: from the edge through each of

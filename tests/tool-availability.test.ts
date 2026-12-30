@@ -32,11 +32,17 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.deepEqual(startable(model({ construction: 1 })), [...fromOrigin, 'boundaryFill', 'circularPattern', 'pattern', 'mirror']);
 	assert.equal(modelToolBlock('pathPattern', model({ construction: 1, sketches: 1 })), undefined);
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
+	assert.ok(startable(model({ construction: 2, splines: 2 })).includes('surfaceLoft'));
+	assert.deepEqual(startable(model({ construction: 1, splines: 1 })).filter(tool => tool === 'surfaceLoft' || tool === 'ruled' || tool === 'patch'), ['ruled', 'patch'], 'One spline is enough for a side or an edge');
+	const profiled = (contents: Partial<ModelContents>) => startable(model(contents)).filter(tool => tool === 'surfaceRevolve' || tool === 'surfaceSweep');
+	assert.deepEqual(profiled({ construction: 1, splines: 1 }), ['surfaceRevolve'], 'A Sweep needs a path besides its profile');
+	assert.deepEqual(profiled({ construction: 2, splines: 2 }), ['surfaceRevolve', 'surfaceSweep']);
+	assert.deepEqual(profiled({ bodies: 1 }), ['surfaceRevolve', 'surfaceSweep'], 'Edges of a body make a profile and a path');
 	assert.deepEqual(startable(model({ construction: 1, splines: 1 })).filter(tool => tool === 'pipe' || tool === 'pathPattern'), ['pipe', 'pathPattern'], 'A spline is a path by itself');
 	assert.equal(modelToolBlock('pipe', model()), 'Needs a sketch, a body or a spline.');
 
 	const one = startable(model({ bodies: 1 }));
-	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['contourFlange', 'bend', 'refold', 'nest', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference', 'compare']);
+	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['contourFlange', 'bend', 'refold', 'nest', 'surfaceExtrude', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference', 'compare']);
 	assert.deepEqual(startable(model({ bodies: 2, surfaces: 2, sketches: 1, references: 1, unfolded: 1, flatPatterns: 1 })), modelTools);
 	assert.equal(modelToolBlock('refold', model({ bodies: 1 })), 'Needs a sheet laid flat with Unfold. A flat pattern stays flat.');
 	assert.equal(modelToolBlock('nest', model({ bodies: 1 })), 'Needs a flat pattern.');

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { PartOperation } from '../frontend/src/automation/protocol';
+import type { SurfaceRevolutionFeature } from '../frontend/src/project';
 import { resolveTimelineEntries } from '../frontend/src/timelineModel';
 import { near, refused, setup } from './automationBench';
 
@@ -10,6 +11,7 @@ interface Made { id: number; as?: string; name: string; points: number[][]; leng
 interface Body { id: number; volume: number; bounds: { min: number[]; max: number[] } }
 interface Report { created: Made[]; edited: Made[]; bodies: { added?: Body[]; changed?: Body[] } }
 
+const near3 = (point: number[], x: number) => Math.abs(point[0] - x) < 0.1;
 const build = async (context: Context, ...operations: unknown[]) => await context.edit(operations as PartOperation[]) as unknown as Report;
 const box = { op: 'add_feature', as: 'block', kind: 'primitive', shape: { type: 'box', length: 40, width: 40, height: 10 } };
 const top = { face: { normal: 'Z' } };
@@ -38,6 +40,82 @@ test('one edit runs a cable from a face through points in space, and it follows 
 	near(raised.bodies.changed!.find(({ id }) => id === cable.id)!.bounds.min[2], 20, 1e-3);
 	await run('history', { direction: 'undo', steps: 2 });
 	assert.deepEqual(documents.project.construction, []);
+});
+
+test('a surface loft uses two 3D splines directly and follows an edited profile', async () => {
+	const context = setup();
+	const rim = (z: number) => [[0, 0, z], [12, 4, z + 2], [25, 0, z]];
+	const { created, bodies } = await build(context,
+		spline({ points: rim(0) }), { ...spline({ points: rim(20) }), as: 'upper' },
+		{ op: 'add_feature', kind: 'surface_loft', profiles: [{ construction: '$route' }, { construction: '$upper' }] });
+	const { project } = context.documents;
+	assert.equal(project.sketches.length, 0);
+	assert.deepEqual(project.features.map(feature => feature.kind), ['surface_loft']);
+	assert.deepEqual(order(context), created.map(item => item.id));
+	near(bodies.added![0].bounds.max[2], 22, 1e-3);
+	const edited = await build(context, { op: 'edit_construction', mode: 'fitSpline', id: created[1].id, points: rim(30) });
+	near(edited.bodies.changed![0].bounds.max[2], 32, 1e-3);
+});
+
+test('a patch and a ruled surface take 3D splines and follow them', async () => {
+	const context = setup();
+	const ring = (z: number) => [[30, 0, z], [0, 30, -4], [-30, 0, 4], [0, -30, -4]];
+	const { created, bodies } = await build(context,
+		spline({ points: ring(4), closed: true }),
+		{ op: 'add_feature', kind: 'patch', boundary: [{ construction: '$route' }] },
+		{ op: 'add_feature', kind: 'ruled', edges: { construction: '$route' }, axis: 'Z', distance: 10 });
+	assert.equal(context.documents.project.sketches.length, 0);
+	assert.deepEqual(context.documents.project.features.map(feature => feature.kind), ['patch', 'ruled']);
+	assert.equal(bodies.added!.length, 2);
+	near(bodies.added![1].bounds.max[2], 14, 0.5);
+	const edited = await build(context, { op: 'edit_construction', mode: 'fitSpline', id: created[0].id, points: ring(20), closed: true });
+	near(edited.bodies.changed![1].bounds.max[2], 30, 0.5);
+});
+
+test('revolve and sweep take a 3D spline in place of a sketch, and follow it', async () => {
+	const context = setup();
+	const side = (z: number) => [[20, 0, 0], [26, 8, z / 2], [22, 14, z]];
+	const { created, bodies } = await build(context,
+		spline({ points: side(20) }),
+		{ ...spline({ points: [[0, 0, 0], [5, 8, 30], [20, 12, 55]] }), as: 'rail' },
+		{ op: 'add_feature', as: 'turned', kind: 'surface_revolution', profile: { construction: '$route' }, axis: 'Z', angle: 120 },
+		{ op: 'add_feature', kind: 'surface_sweep', profile: [{ construction: '$route' }], path: { construction: '$rail' }, orientation: 'parallel' });
+	const { project } = context.documents;
+	const route = { kind: 'construction', id: created[0].id };
+	assert.equal(project.sketches.length, 0);
+	assert.deepEqual(project.features.map(feature => (feature.kind === 'surface_revolution' || feature.kind === 'surface_sweep') && [feature.sketch, feature.curves, feature.profile]),
+		[[null, [], [route]], [null, [], [route]]]);
+	assert.equal(bodies.added!.length, 2);
+	near(bodies.added![0].bounds.max[2], 20, 0.5);
+	const edited = await build(context, { op: 'edit_construction', mode: 'fitSpline', id: created[0].id, points: side(36) });
+	near(edited.bodies.changed![0].bounds.max[2], 36, 0.5);
+
+	// A sketch takes the place of the splines, and splines that of the sketch.
+	const turned = () => context.documents.project.features[0] as SurfaceRevolutionFeature;
+	await build(context, { op: 'set_marker', after: created[1].id }, { op: 'add_sketch', as: 'upright', plane: 'XZ', geometry: [{ line: { from: [20, 0], to: [20, 10] } }] }, { op: 'set_marker', after: 'end' });
+	const sketch = context.documents.project.sketches[0].id;
+	await build(context, { op: 'edit_feature', id: created[2].id, set: { sketch } });
+	assert.deepEqual([turned().sketch, turned().curves.length, turned().profile], [sketch, 1, undefined]);
+	await build(context, { op: 'edit_feature', id: created[2].id, set: { profile: { construction: created[0].id } } });
+	assert.deepEqual([turned().sketch, turned().curves, turned().profile], [null, [], [route]]);
+	await refused(context, () => build(context, { op: 'edit_feature', id: created[2].id, set: { profile: { construction: created[0].id }, sketch } }), 'invalid_operation', /either sketch or profile/);
+});
+
+test('revolve and sweep take edges of a body as their profile, and follow it', async () => {
+	const context = setup();
+	const { created, bodies } = await build(context, box,
+		{ ...spline({ points: [[20, 20, 10], [26, 26, 30], [40, 30, 50]] }), as: 'rail' },
+		{ op: 'add_feature', kind: 'surface_revolution', profile: { near: [20, 20, 5] }, axis: 'Z', extent: 'full' },
+		{ op: 'add_feature', kind: 'surface_sweep', profile: [{ near: [0, 20, 10] }], path: { construction: '$rail' }, orientation: 'parallel' });
+	const { project } = context.documents;
+	const made = project.features.slice(1).map(feature => feature.kind === 'surface_revolution' || feature.kind === 'surface_sweep'
+		? [feature.sketch, feature.profile?.map(item => item.kind)] : []);
+	assert.deepEqual(made, [[null, ['edge']], [null, ['edge']]]);
+	const wall = bodies.added!.find(({ bounds }) => near3(bounds.min, -28.28))!;
+	assert.ok(wall, JSON.stringify(bodies.added));
+	const raised = await build(context, { op: 'edit_feature', id: project.features[0].id, set: { shape: { height: 20 } } });
+	near(raised.bodies.changed!.find(({ id }) => id === wall.id)!.bounds.max[2], 20, 1e-3);
+	await refused(context, () => build(context, { op: 'edit_feature', id: created[2].id, set: { profile: { sketch: 1 } } }), 'invalid_operation', /./);
 });
 
 test('a tangent goes the way the spline runs, unless it is said', async () => {
@@ -143,7 +221,6 @@ test('what gives no spline is refused, and says why', async () => {
 	];
 	for (const [fields, message] of wrong) await refused(context, () => build(context, spline(fields)), 'invalid_operation', message);
 	await refused(context, () => build(context, { ...pipe, path: { construction: context.documents.project.construction[0].id } }), 'invalid_operation', /path takes a spline, and .* is a plane/);
-	await refused(context, () => build(context, spline({ points }), { op: 'add_feature', kind: 'surface_loft', profiles: [{ construction: '$route' }, { body: block.id, near: [0, 0, 0] }] }), 'invalid_operation', /Splines of the construction are paths/);
 	assert.equal(JSON.stringify(context.documents.project), before);
 });
 

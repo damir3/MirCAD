@@ -1360,17 +1360,22 @@ export interface SurfaceRevolutionStep {
 	id: number;
 	support: FaceKey | null;
 	plane?: ProfilePlane;
-	/** As those of `SurfaceExtrusionStep`. */
+	/** As those of `SurfaceExtrusionStep`; none with `profile`. */
 	curves: NamedCurve[];
+	/** Body edges and splines in space in place of the curves, joined end to end. */
+	profile?: SpatialCurveStep[];
 	axis: RevolveAxis;
 	startAngle: number;
 	sweepAngle: number;
 }
 
-/** A curve a surface is made from. A sketch curve has a name, which what is made of it takes. */
+/** A curve a surface is made from. A sketch curve or spatial spline gives its name to the result. */
 export type SurfaceCurveStep =
 	| Extract<SweepPathStep, { kind: 'edge' }>
-	| (Extract<SweepPathStep, { kind: 'sketch' }> & { name: string });
+	| (Extract<SweepPathStep, { kind: 'sketch' | 'space' }> & { name: string });
+
+/** A curve of a surface that lies in no sketch: a body edge, or a spline. */
+export type SpatialCurveStep = Exclude<SurfaceCurveStep, { kind: 'sketch' }>;
 
 /** How a patch meets the face at a side: it touches it, is tangent to it, or has its curvature too. */
 export type PatchContinuity = 'g0' | 'g1' | 'g2';
@@ -1420,14 +1425,15 @@ export interface SurfaceLoftStep {
 	profiles: { curves: SurfaceCurveStep[] }[];
 }
 
-/** Curves of one sketch swept along a path into a surface without ends. */
+/** Curves of one sketch, or edges and splines, swept along a path into a surface without ends. */
 export interface SurfaceSweepStep extends Pick<SweepStep, 'path' | 'chainSelection' | 'orientation' | 'twist' | 'endScale'> {
 	kind: 'surface_sweep';
 	id: number;
 	support: FaceKey | null;
 	plane?: ProfilePlane;
-	/** As those of `SurfaceExtrusionStep`. */
+	/** As those of `SurfaceRevolutionStep`. */
 	curves: NamedCurve[];
+	profile?: SpatialCurveStep[];
 }
 
 export const validSweepTwist = (twist: number): boolean => Number.isFinite(twist) && Math.abs(twist) <= 1440;

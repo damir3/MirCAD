@@ -52,7 +52,7 @@ fn then(first: &Affine, second: &Affine) -> Affine {
     }
 }
 
-fn rotation_about(point: Vec3, axis: Vec3, angle: f64) -> Affine {
+pub(crate) fn rotation_about(point: Vec3, axis: Vec3, angle: f64) -> Affine {
     let m = rotation_mat(axis, angle).map(<[f64; 3]>::from);
     let turned = Affine { m, t: [0.0; 3] };
     Affine {
@@ -71,7 +71,7 @@ fn placed_plane(plane: Plane, motion: &Affine) -> Plane {
 }
 
 /// `curve` moved by a rotation, an even scale and a shift.
-fn placed_curve(curve: &Curve, motion: &Affine) -> Curve {
+pub(crate) fn placed_curve(curve: &Curve, motion: &Affine) -> Curve {
     let scale = magnitude(motion.m[0].into());
     let point = |p: [f64; 3]| place(motion, p.into()).into();
     let direction = |v: [f64; 3]| (turn(motion, v.into()) / scale).into();

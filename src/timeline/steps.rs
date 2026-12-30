@@ -387,23 +387,28 @@ pub struct RefoldStep {
     pub unfold: u32,
 }
 
-/// A surface sketch curves that join end to end sweep about an axis in their plane.
+/// A surface that curves joined end to end sweep about an axis: sketch curves, about an axis
+/// in their plane, or edges and splines in space, about any axis.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceRevolutionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
     pub plane: Option<ProfilePlane>,
+    #[serde(default)]
     pub curves: Vec<CurveSide>,
+    /// In place of `curves`: body edges and splines in space.
+    #[serde(default)]
+    pub profile: Vec<SurfaceCurve>,
     pub axis: RevolutionAxis,
     pub start_angle: f64,
     pub sweep_angle: f64,
 }
 
-/// A sketch curve or an edge that a surface is made from.
-#[derive(Deserialize)]
+/// A sketch curve, an edge, or a spatial spline that a surface is made from.
+#[derive(Clone, Deserialize)]
 pub struct SurfaceCurve {
-    /// Names what the surface makes of a sketch curve. A body's edge names it itself.
+    /// Names the input curve. A body's edge names itself.
     #[serde(default)]
     pub name: Option<String>,
     #[serde(flatten)]
@@ -484,14 +489,18 @@ pub struct SurfaceLoftStep {
     pub profiles: Vec<SurfaceSection>,
 }
 
-/// A surface that sketch curves that join end to end sweep along a path.
+/// A surface that sketch curves, or edges and splines, that join end to end sweep along a path.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceSweepStep {
     pub id: u32,
     pub support: Option<FaceKey>,
     pub plane: Option<ProfilePlane>,
+    #[serde(default)]
     pub curves: Vec<CurveSide>,
+    /// In place of `curves`: body edges and splines in space.
+    #[serde(default)]
+    pub profile: Vec<SurfaceCurve>,
     pub path: Vec<SweepPathItem>,
     #[serde(default = "default_true")]
     pub chain_selection: bool,
@@ -776,7 +785,7 @@ pub enum SweepOrientation {
     Perpendicular,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SweepPathItem {
     Sketch {

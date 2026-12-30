@@ -1,7 +1,7 @@
 import type { SplineGeometry } from './construction';
-import { resolveSweepPath } from './modelInputs';
-import { sketchCurves, sketchPoint, type BendStep, type FaceProjection, type PatchCurveStep, type Point3, type CurveStep, type RevolveAxis, type SketchPlane, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
-import { originAxisLine, pathSplines, revolutionAngles, sketchAxis, type AxisRef, type BendFeature, type CurveFeature, type CurveRef, type SurfaceFeature, type SweepPathRef } from './project';
+import { resolveSweepPath, splineStep } from './modelInputs';
+import { sketchCurves, sketchPoint, type BendStep, type FaceProjection, type PatchCurveStep, type Point3, type CurveStep, type RevolveAxis, type SketchPlane, type SpatialCurveStep, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
+import { originAxisLine, pathSplines, revolutionAngles, sketchAxis, type AxisRef, type BendFeature, type CurveFeature, type SurfaceFeature, type SweepPathRef } from './project';
 import type { Coordinates, NamedCurve, Segment, SketchState } from './sketchProtocol';
 
 /** A solved sketch and its place in the model. */
@@ -23,7 +23,7 @@ export function surfaceSweepPath(path: readonly SweepPathRef[], chainSelection: 
 	}, spline);
 }
 
-/** The kernel's step for a surface made from curves, or why there is none. `spline` gives those of the construction, for a path. */
+/** The kernel's step for a surface made from curves, or why there is none. `spline` gives those of the construction, for a path or a curve of a surface. */
 export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => PlacedSketch | undefined, spline?: (id: number) => SplineGeometry | undefined): SurfaceStep | string;
 /** As for a surface. A sheet needs its thickness and radius: its own, or already those of the rule. */
 export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined, spline?: (id: number) => SplineGeometry | undefined): CurveStep | string;
@@ -41,18 +41,22 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 		return line && { kind: 'line', a: sketchPoint(placed.frame, line[0]), b: sketchPoint(placed.frame, line[1]) };
 	};
 	const lostAxis = 'The axis line is missing. Choose the axis again.';
+	const curve = (item: SweepPathRef): SurfaceCurveStep | undefined => {
+		if (item.kind === 'construction') {
+			const found = spline(item.id);
+			return found && { ...splineStep(found), name: `spline:${item.id}` };
+		}
+		if (item.kind === 'edge') return { kind: 'edge', body: item.body, edge: item.edge };
+		const found = segments(item.sketch, item.curve);
+		return found && { kind: 'sketch', name: `${item.sketch}:${item.curve}`, support: null, plane: found.placed.frame, segments: found.segments };
+	};
+	const all = (items: readonly SweepPathRef[]) => {
+		const steps = items.flatMap(item => curve(item) ?? []);
+		return steps.length === items.length ? steps : undefined;
+	};
 	if (feature.kind === 'patch' || feature.kind === 'ruled' || feature.kind === 'surface_loft') {
 		const what = feature.kind === 'patch' ? 'patch' : feature.kind === 'ruled' ? 'ruled surface' : 'loft';
 		const lost = `A curve of the ${what} is missing. Choose the curves again.`;
-		const curve = (item: CurveRef): SurfaceCurveStep | undefined => {
-			if (item.kind === 'edge') return { kind: 'edge', body: item.body, edge: item.edge };
-			const found = segments(item.sketch, item.curve);
-			return found && { kind: 'sketch', name: `${item.sketch}:${item.curve}`, support: null, plane: found.placed.frame, segments: found.segments };
-		};
-		const all = (items: readonly CurveRef[]) => {
-			const steps = items.flatMap(item => curve(item) ?? []);
-			return steps.length === items.length ? steps : undefined;
-		};
 		if (feature.kind === 'surface_loft') {
 			const profiles = feature.profiles.map(all);
 			if (profiles.length < 2) return 'Choose at least two profiles.';
@@ -66,34 +70,45 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 				const { continuity, weight } = feature.boundary[i];
 				return { ...step, ...(continuity ? { continuity } : {}), ...(weight === undefined ? {} : { weight }) };
 			});
-			return boundary.length ? { kind: 'patch', id: feature.id, boundary } : 'Choose curves or edges that make a closed loop.';
+			return boundary.length ? { kind: 'patch', id: feature.id, boundary } : 'Choose curves, edges or splines that make a closed loop.';
 		}
 		const { id, mode, distance, angle, alternate } = feature;
 		const edges = all(feature.edges);
 		if (!edges) return lost;
-		if (!edges.length) return 'Choose edges or sketch curves.';
+		if (!edges.length) return 'Choose edges, sketch curves or splines.';
 		if (mode !== 'direction') return { kind: 'ruled', id, edges, mode, distance, angle, ...(alternate ? { alternate } : {}) };
 		if (!feature.axis) return 'Choose an axis for the direction.';
 		const axis = axisOf(feature.axis);
 		return axis ? { kind: 'ruled', id, edges, mode, distance, angle, axis } : lostAxis;
 	}
 	const curves: NamedCurve[] = [];
-	const plane = sketch(feature.sketch)?.frame;
 	const act = feature.kind === 'contour_flange' ? 'bend a sheet along' : feature.kind === 'surface_extrusion' ? 'extrude' : feature.kind === 'surface_revolution' ? 'revolve' : 'sweep';
-	for (const id of feature.curves) {
-		const found = segments(feature.sketch, id);
-		if (!found) return `A curve to ${act} is missing. Choose the curves again.`;
-		curves.push({ id, segments: found.segments });
+	/** The edges and splines that are the profile of a Revolve or a Sweep in place of sketch curves. */
+	let spatial: SpatialCurveStep[] | undefined;
+	let plane: SketchPlane | undefined;
+	if ((feature.kind === 'surface_revolution' || feature.kind === 'surface_sweep') && feature.profile) {
+		spatial = all(feature.profile)?.filter(step => step.kind !== 'sketch');
+		if (!spatial) return `A curve to ${act} is missing. Choose the curves again.`;
+	} else {
+		const { sketch: id } = feature;
+		plane = id === null ? undefined : sketch(id)?.frame;
+		for (const curve of feature.curves) {
+			const found = id === null ? undefined : segments(id, curve);
+			if (!found) return `A curve to ${act} is missing. Choose the curves again.`;
+			curves.push({ id: curve, segments: found.segments });
+		}
+		if (!plane || !curves.length) return `Choose sketch curves to ${act}.`;
 	}
-	if (!plane || !curves.length) return `Choose sketch curves to ${act}.`;
+	// Edges and splines lie in no sketch plane.
+	const profile = spatial ? { curves, profile: spatial } : { plane: plane!, curves };
 	if (feature.kind === 'contour_flange') {
 		const { kind, id, thickness, radius, length, symmetric, flipSide, reverse } = feature;
 		if (thickness === null || radius === null) return 'The sheet metal rule has no value for this operation.';
-		return { kind, id, support: null, plane, curves, thickness, radius, length, symmetric, flipSide, reverse };
+		return { kind, id, support: null, plane: plane!, curves, thickness, radius, length, symmetric, flipSide, reverse };
 	}
 	if (feature.kind === 'surface_extrusion') {
 		const { kind, id, depth, direction, depth2, offset, reverse } = feature;
-		return { kind, id, support: null, plane, curves, depth, direction, depth2, offset, reverse };
+		return { kind, id, support: null, plane: plane!, curves, depth, direction, depth2, offset, reverse };
 	}
 	if (feature.kind === 'surface_sweep') {
 		const { kind, id, chainSelection, orientation, twist, endScale } = feature;
@@ -103,12 +118,13 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 		if (lost) return 'A curve of the path is missing. Choose the path again.';
 		if (pathSplines(feature.path).some(item => !splines.some(({ id }) => id === item.id))) return lostPathSpline;
 		if (!pathSteps.length) return 'Choose a path to sweep along.';
-		return { kind, id, support: null, plane, curves, path: pathSteps, chainSelection, orientation, twist, endScale };
+		return { kind, id, support: null, ...profile, path: pathSteps, chainSelection, orientation, twist, endScale };
 	}
 	const angles = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2);
 	if (!angles) return 'Choose valid angles.';
-	const axis = axisOf(feature.axis);
-	return axis ? { kind: 'surface_revolution', id: feature.id, support: null, plane, curves, axis, ...angles } : lostAxis;
+	// With edges and splines there is no sketch plane for a face to cross: the axis is the face's own.
+	const axis = axisOf(spatial && feature.axis.kind === 'face' ? { kind: 'face', face: feature.axis.face } : feature.axis);
+	return axis ? { kind: 'surface_revolution', id: feature.id, support: null, ...profile, axis, ...angles } : lostAxis;
 }
 
 /** The kernel's step for a bend, whose radius and K factor are its own or already those of the rule, or why there is none. */
@@ -131,8 +147,8 @@ export function surfaceUsesBodies(step: CurveStep): boolean {
 		case 'patch': return onEdge(step.boundary);
 		case 'ruled': return onEdge(step.edges) || onBody(step.axis);
 		case 'surface_loft': return step.profiles.some(profile => onEdge(profile.curves));
-		case 'surface_sweep': return step.support !== null || onEdge(step.path);
-		case 'surface_revolution': return step.support !== null || onBody(step.axis);
+		case 'surface_sweep': return step.support !== null || onEdge(step.path) || onEdge(step.profile ?? []);
+		case 'surface_revolution': return step.support !== null || onBody(step.axis) || onEdge(step.profile ?? []);
 		default: return step.support !== null;
 	}
 }
@@ -170,6 +186,39 @@ export function joinedChain<Curve extends { ends: readonly [Point3, Point3] }>(c
 /** Whether curves make one chain, open or closed, with nothing left over. */
 export function isOneChain(curves: readonly { ends: readonly [Point3, Point3] }[]): boolean {
 	return curves.length > 0 && joinedChain(curves, curves[0]).length === curves.length;
+}
+
+/**
+ * Where curves in space come to in a half plane on `axis` when turned into it, for the angle handle of
+ * a Revolve. The plane runs out to the point farthest from the axis, and the segments frame all of
+ * them there: the handle takes the middle of an outline, which an open curve has none of. Nothing when
+ * all of them lie on the axis.
+ */
+export function meridian(curves: readonly (readonly Point3[])[], axis: readonly [Point3, Point3]): { plane: SketchPlane; segments: Segment[] } | undefined {
+	const [origin, end] = axis;
+	const dot = (a: Point3, b: Point3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+	const length = Math.hypot(end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]);
+	if (!length) return undefined;
+	const along: Point3 = [(end[0] - origin[0]) / length, (end[1] - origin[1]) / length, (end[2] - origin[2]) / length];
+	let out: Point3 | undefined;
+	let near = Infinity, far = joinDistance, low = Infinity, high = -Infinity;
+	for (const point of curves.flat()) {
+		const off: Point3 = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+		const height = dot(off, along);
+		const radial: Point3 = [off[0] - along[0] * height, off[1] - along[1] * height, off[2] - along[2] * height];
+		const radius = Math.hypot(...radial);
+		near = Math.min(near, radius);
+		low = Math.min(low, height);
+		high = Math.max(high, height);
+		if (radius > far) {
+			far = radius;
+			out = [radial[0] / radius, radial[1] / radius, radial[2] / radius];
+		}
+	}
+	if (!out) return undefined;
+	const corners: Coordinates[] = [[near, low], [far, low], [far, high], [near, high]];
+	const segments = corners.map((a, i): Segment => ({ type: 'line', a, b: corners[(i + 1) % 4] }));
+	return { plane: { origin, x_dir: out, y_dir: along }, segments };
 }
 
 /** The point half way along the longest of the curves, for the handles of a tool. */

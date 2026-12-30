@@ -63,7 +63,8 @@ impl Part {
     /// blended between them. Its open edges are named by the curves they run along. Where a side
     /// is to leave its face smoothly, see [`Part::smooth_patch`].
     pub(super) fn patch(&self, step: &PatchStep) -> Result<ModelBody, String> {
-        let sides = in_a_loop(self.surface_curves(step.boundary.iter().map(|side| &side.curve))?)?;
+        let chosen = step.boundary.iter().map(|side| &side.curve);
+        let sides = in_a_loop(self.surface_curves(chosen)?)?;
         if step
             .boundary
             .iter()
@@ -146,18 +147,15 @@ impl Part {
 }
 
 impl SurfaceCurve {
-    pub(super) fn name(&self) -> Result<String, String> {
+    fn name(&self) -> Result<String, String> {
         match &self.curve {
             SweepPathItem::Edge { body, edge } => {
                 Ok(format!("{body}:{}", projected_edge_key(edge)))
             }
-            SweepPathItem::Sketch { .. } => self
+            SweepPathItem::Sketch { .. } | SweepPathItem::Space { .. } => self
                 .name
                 .clone()
-                .ok_or_else(|| "A sketch curve of the surface has no name.".into()),
-            SweepPathItem::Space { .. } => Err(
-                "A surface cannot go through a spline in space. Use the spline as a path.".into(),
-            ),
+                .ok_or_else(|| "A curve of the surface has no name.".into()),
         }
     }
 }

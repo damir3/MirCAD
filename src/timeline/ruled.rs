@@ -53,7 +53,7 @@ impl Strip<'_> {
 }
 
 impl Part {
-    /// Strips of lines `step.distance` long from edges and sketch curves, joined where the edges
+    /// Strips of lines `step.distance` long from edges, sketch curves and splines, joined where the edges
     /// join. The one on the curve `c` is named `ruled:<c>`; its open edges are `inner` on the
     /// curve, `outer` across from it, and `from` and `to` at the ends of the curve.
     pub(super) fn ruled(&self, step: &RuledStep) -> Result<ModelBody, String> {
@@ -131,7 +131,9 @@ impl Part {
     ) -> Result<Lines<'a>, String> {
         let SweepPathItem::Edge { body, edge } = &step.edges[side.item].curve else {
             return Err(
-                "A sketch curve has no face beside it. Choose edges, or the Direction type.".into(),
+                "A sketch curve or a spline has no face beside it. Choose edges, or the Direction \
+                 type."
+                    .into(),
             );
         };
         let source = self.body(*body)?;

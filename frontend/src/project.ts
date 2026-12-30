@@ -121,15 +121,25 @@ export interface SurfaceExtrusionFeature extends Omit<SurfaceExtrusionStep, 'sup
 	curves: string[];
 }
 
-/** Curves of a sketch turned about an axis into a surface. The parameters are those of Revolve. */
-export interface SurfaceRevolutionFeature {
+/** A curve of a surface that lies in no sketch: a body edge, or a spline of the construction. */
+export type SpatialCurveRef = Exclude<SweepPathRef, { kind: 'sketch' }>;
+
+/** The profile of a Revolve or a Sweep surface: curves of a sketch, or body edges and splines in space. */
+export interface SurfaceProfile {
+	/** null when the profile is in space. */
+	sketch: number | null;
+	/** As those of `SurfaceExtrusionFeature`; none with `profile`. */
+	curves: string[];
+	/** Edges and splines that join end to end in one chain, in place of the curves of a sketch. */
+	profile?: SpatialCurveRef[];
+}
+
+/** Curves turned about an axis into a surface. The parameters are those of Revolve. */
+export interface SurfaceRevolutionFeature extends SurfaceProfile {
 	kind: 'surface_revolution';
 	id: number;
 	name?: string;
 	suppressed?: boolean;
-	sketch: number;
-	/** As those of `SurfaceExtrusionFeature`. */
-	curves: string[];
 	axis: AxisRef;
 	extent: ExtentType;
 	direction: RevolveDirection;
@@ -137,7 +147,7 @@ export interface SurfaceRevolutionFeature {
 	angle2: number;
 }
 
-/** A surface that closes a loop of sketch curves and edges. */
+/** A surface that closes a loop of sketch curves, edges and spatial splines. */
 export interface PatchFeature {
 	kind: 'patch';
 	id: number;
@@ -146,33 +156,30 @@ export interface PatchFeature {
 	boundary: PatchSide[];
 }
 
-export type PatchSide = CurveRef & PatchSideSettings;
+export type PatchSide = SweepPathRef & PatchSideSettings;
 
-/** Strips of straight lines from edges and sketch curves. */
+/** Strips of straight lines from edges, sketch curves and spatial splines. */
 export interface RuledFeature extends Omit<RuledStep, 'edges' | 'axis'> {
 	name?: string;
 	suppressed?: boolean;
-	edges: CurveRef[];
+	edges: SweepPathRef[];
 	/** What `direction` goes along: a sketch line, the normal of a flat face or the axis of a round one. */
 	axis?: AxisRef;
 }
 
-/** A surface through profiles, one after another. Each is a chain of sketch curves and edges. */
+/** A surface through profiles, one after another. Each chains sketch curves, edges and spatial splines. */
 export interface SurfaceLoftFeature {
 	kind: 'surface_loft';
 	id: number;
 	name?: string;
 	suppressed?: boolean;
-	profiles: CurveRef[][];
+	profiles: SweepPathRef[][];
 }
 
-/** Curves of a sketch swept along a path into a surface. The parameters are those of Sweep. */
-export interface SurfaceSweepFeature extends Omit<SurfaceSweepStep, 'support' | 'plane' | 'curves' | 'path'> {
+/** Curves swept along a path into a surface. The parameters are those of Sweep. */
+export interface SurfaceSweepFeature extends Omit<SurfaceSweepStep, 'support' | 'plane' | 'curves' | 'profile' | 'path'>, SurfaceProfile {
 	name?: string;
 	suppressed?: boolean;
-	sketch: number;
-	/** As those of `SurfaceExtrusionFeature`. */
-	curves: string[];
 	path: SweepPathRef[];
 }
 
@@ -639,7 +646,7 @@ export function featureSketchIds(feature: ProfileFeature | CurveFeature | PipeFe
 	if (isCurveFeature(feature)) {
 		const axis = surfaceAxis(feature);
 		return new Set([
-			...('sketch' in feature ? [feature.sketch] : []),
+			...('sketch' in feature && feature.sketch !== null ? [feature.sketch] : []),
 			...surfaceCurveRefs(feature).flatMap(item => item.kind === 'sketch' ? [item.sketch] : []),
 			...(axis?.kind === 'line' ? [axis.sketch] : []),
 		]);
@@ -850,13 +857,14 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	return plan;
 }
 
-/** The curves a surface refers to one by one: all of them, or its path when the rest are of one sketch. */
+/** The curves a surface refers to one by one: all of them, or those that are not of its one sketch. */
 function surfaceCurveRefs(feature: CurveFeature): readonly SweepPathRef[] {
 	switch (feature.kind) {
 		case 'patch': return feature.boundary;
 		case 'ruled': return feature.edges;
 		case 'surface_loft': return feature.profiles.flat();
-		case 'surface_sweep': return feature.path;
+		case 'surface_revolution': return feature.profile ?? [];
+		case 'surface_sweep': return [...feature.profile ?? [], ...feature.path];
 		default: return [];
 	}
 }
@@ -1101,7 +1109,10 @@ export class FeatureChain {
 		if (isCurveFeature(feature)) {
 			const missing = surfaceInputBodies(feature).find(body => !this.bodies.has(body));
 			if (missing === undefined) return undefined;
-			const role = surfaceCurveRefs(feature).some(item => item.kind === 'edge' && item.body === missing) ? surfaceCurveRole[feature.kind] : 'Axis';
+			const onMissing = (item: SweepPathRef) => item.kind === 'edge' && item.body === missing;
+			// The edges of a Sweep's profile are not those of its path.
+			const role = feature.kind === 'surface_sweep' && feature.profile?.some(onMissing) ? 'Curve'
+				: surfaceCurveRefs(feature).some(onMissing) ? surfaceCurveRole[feature.kind] : 'Axis';
 			return `${role} ${defaultBodyName(missing)} is unavailable.`;
 		}
 		if (isSheetFeature(feature)) {
@@ -1337,6 +1348,12 @@ export function pathSplines(path: readonly SweepPathRef[]): Extract<SweepPathRef
 	return path.filter(item => item.kind === 'construction');
 }
 
+/** Whether a surface goes through splines of the construction or curves in space, not only along them. */
+export function takesSplines(feature: Feature): boolean {
+	return feature.kind === 'patch' || feature.kind === 'ruled' || feature.kind === 'surface_loft'
+		|| ((feature.kind === 'surface_revolution' || feature.kind === 'surface_sweep') && feature.profile !== undefined);
+}
+
 /** The points, planes and splines an operation refers to. */
 export function featurePointReferences(feature: Feature): PointReference[] {
 	if (feature.kind === 'hole') return [...holeCenterReferences(feature.position)];
@@ -1354,6 +1371,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 		return feature.tools.flatMap(tool => tool.kind === 'construction' ? [{ kind: 'construction' as const, id: tool.id }] : []);
 	}
 	if (feature.kind === 'cell_grid') return feature.anchorReference ? [feature.anchorReference] : [];
+	if (isCurveFeature(feature)) return pathSplines(surfaceCurveRefs(feature));
 	if (followsPath(feature)) return pathSplines(feature.path);
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
 }
@@ -1915,22 +1933,19 @@ export function readProjectData(value: unknown): ProjectFile {
 			}
 			throw new Error(`Invalid ${label} path.`);
 		}
-		function readCurveList(entries: unknown, label: string): CurveRef[] {
-			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
-			return entries.map(entry => readCurveRef(entry, label));
+		/** A part of a path may also be a spline of the construction. */
+		function readPathItem(entry: unknown, label: string): SweepPathRef {
+			const item = object(entry);
+			if (item.kind !== 'construction') return readCurveRef(entry, label);
+			const spline = id(item.id);
+			if (!construction.some(candidate => candidate.id === spline && constructionModes[candidate.mode].kind === 'curve')) {
+				throw new Error('Invalid construction spline dependency.');
+			}
+			return { kind: 'construction', id: spline };
 		}
-		/** A path may also go along splines of the construction. */
 		function readPath(entries: unknown, label: string): SweepPathRef[] {
 			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
-			return entries.map((entry): SweepPathRef => {
-				const item = object(entry);
-				if (item.kind !== 'construction') return readCurveRef(entry, label);
-				const spline = id(item.id);
-				if (!construction.some(candidate => candidate.id === spline && constructionModes[candidate.mode].kind === 'curve')) {
-					throw new Error('Invalid construction spline dependency.');
-				}
-				return { kind: 'construction', id: spline };
-			});
+			return entries.map(entry => readPathItem(entry, label));
 		}
 		if (kind === 'thread') {
 			const rawSettings = object(feature.settings);
@@ -2831,17 +2846,17 @@ export function readProjectData(value: unknown): ProjectFile {
 					const { continuity = 'g0', weight = 1 } = object(entry);
 					if ((continuity !== 'g0' && continuity !== 'g1' && continuity !== 'g2')
 						|| typeof weight !== 'number' || !validPatchWeight(weight)) throw new Error('Invalid Patch continuity.');
-					return { ...readCurveRef(entry, 'Patch'), ...patchSideSettings(continuity, weight) };
+					return { ...readPathItem(entry, 'Patch'), ...patchSideSettings(continuity, weight) };
 				}) };
 			} else if (kind === 'surface_loft') {
 				if (!Array.isArray(feature.profiles) || feature.profiles.length < 2) throw new Error('Choose at least two profiles for Loft.');
-				made = { kind, ...common, profiles: feature.profiles.map(profile => readCurveList(profile, 'Loft')) };
+				made = { kind, ...common, profiles: feature.profiles.map(profile => readPath(profile, 'Loft')) };
 			} else {
 				const { mode, distance, angle = 0, alternate = false } = feature;
 				if ((mode !== 'normal' && mode !== 'tangent' && mode !== 'direction') || typeof distance !== 'number' || typeof angle !== 'number'
 					|| !validRuled(distance, angle) || typeof alternate !== 'boolean') throw new Error('Invalid Ruled parameters.');
 				made = {
-					kind, ...common, edges: readCurveList(feature.edges, 'Ruled'), mode, distance, angle,
+					kind, ...common, edges: readPath(feature.edges, 'Ruled'), mode, distance, angle,
 					...(alternate ? { alternate } : {}), ...(mode === 'direction' ? { axis: readAxis(feature.axis) } : {}),
 				};
 			}
@@ -2863,11 +2878,29 @@ export function readProjectData(value: unknown): ProjectFile {
 			};
 		}
 		if (kind === 'contour_flange' || kind === 'surface_extrusion' || kind === 'surface_revolution' || kind === 'surface_sweep') {
-			const sketch = readSketch(feature.sketch);
-			const { curves } = feature;
-			if (!Array.isArray(curves) || !curves.length || !curves.every((curve): curve is string => typeof curve === 'string' && curve !== '')
-				|| new Set(curves).size !== curves.length) throw new Error(kind === 'contour_flange' ? 'Choose the sketch curves of the sheet.' : 'Choose the sketch curves of the surface.');
+			const readProfile = (): { sketch: number; curves: string[] } => {
+				const sketch = readSketch(feature.sketch);
+				const { curves } = feature;
+				if (!Array.isArray(curves) || !curves.length || !curves.every((curve): curve is string => typeof curve === 'string' && curve !== '')
+					|| new Set(curves).size !== curves.length) throw new Error(kind === 'contour_flange' ? 'Choose the sketch curves of the sheet.' : 'Choose the sketch curves of the surface.');
+				return { sketch, curves };
+			};
+			/** Revolve and Sweep also take body edges and splines of the construction as the profile. */
+			const readSurfaceProfile = (): SurfaceProfile => {
+				const { profile } = feature;
+				if (profile === undefined) return readProfile();
+				const wrong = () => new Error('Choose the edges and splines of the surface.');
+				if (!Array.isArray(profile) || !profile.length || feature.sketch !== null || !Array.isArray(feature.curves) || feature.curves.length) throw wrong();
+				const items = profile.map((entry): SpatialCurveRef => {
+					const item = readPathItem(entry, 'surface');
+					if (item.kind === 'sketch') throw wrong();
+					return item;
+				});
+				if (items.some((item, i) => items.findIndex(other => samePathItem(item, other)) !== i)) throw wrong();
+				return { sketch: null, curves: [], profile: items };
+			};
 			if (kind === 'contour_flange') {
+				const profile = readProfile();
 				const { length, symmetric, flipSide, reverse } = feature;
 				if (!validSheetSize(length) || typeof symmetric !== 'boolean' || typeof flipSide !== 'boolean' || typeof reverse !== 'boolean') {
 					throw new Error('Invalid Contour Flange parameters.');
@@ -2875,29 +2908,32 @@ export function readProjectData(value: unknown): ProjectFile {
 				const thickness = readFromRule(feature.thickness), radius = readFromRule(feature.radius);
 				priorFeatures.add(featureId);
 				priorBodies.add(featureId);
-				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, thickness, radius, length, symmetric, flipSide, reverse, suppressed };
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), ...profile, thickness, radius, length, symmetric, flipSide, reverse, suppressed };
 			}
 			if (kind === 'surface_revolution') {
+				const profile = readSurfaceProfile();
 				const turn = readRevolution(feature);
 				priorFeatures.add(featureId);
 				priorBodies.add(featureId);
-				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...turn, suppressed };
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), ...profile, ...turn, suppressed };
 			}
 			if (kind === 'surface_sweep') {
+				const profile = readSurfaceProfile();
 				const path = readPath(feature.path, 'Sweep');
 				const { chainSelection = true } = feature;
 				if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
 				const shape = readSweepShape(feature);
 				priorFeatures.add(featureId);
 				priorBodies.add(featureId);
-				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, path, chainSelection, ...shape, suppressed };
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), ...profile, path, chainSelection, ...shape, suppressed };
 			}
+			const profile = readProfile();
 			const { reverse } = feature;
 			if (typeof reverse !== 'boolean') throw new Error('Invalid extrusion direction.');
 			const distances = readExtrusionDistances(feature);
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
-			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...distances, reverse, suppressed };
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), ...profile, ...distances, reverse, suppressed };
 		}
 		let sketchId: number | null = null;
 		let face: FaceKey | null | undefined;

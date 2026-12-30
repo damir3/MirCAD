@@ -190,7 +190,7 @@ export const constructionExample = (): PartOperation[] => [
 
 export const constructionGuide = {
 	summary: 'Planes, axes, points and splines that other operations refer to: { "op": "add_construction", "as", "name", "mode", and the fields of the mode }. edit_construction with id, a mode and its fields gives an item another definition.',
-	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A spline is a path in space for pipe, sweep, surface_sweep, path_pattern and planeAlongPath: "path": { "construction": "$name" }. A sketch keeps the plane as it was when it was drawn.',
+	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A spline is a path in space for pipe, sweep, surface_sweep, path_pattern and planeAlongPath: "path": { "construction": "$name" }. Surfaces go through splines too: the profiles of surface_loft, the boundary of patch, the edges of ruled, and, as "profile" in place of a sketch, the profile of surface_revolution and surface_sweep. A sketch keeps the plane as it was when it was drawn.',
 	numbers: 'Offsets and angles are plain numbers, without expressions.',
 	modes: Object.fromEntries(constructionModeNames.map(mode => {
 		const { summary, fields, needed } = constructionInputs[mode];

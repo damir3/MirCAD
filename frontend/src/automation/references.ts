@@ -437,11 +437,10 @@ export class References {
 	}
 
 	/** Curves of sketches and edges of bodies. */
-	async pathCurves(value: unknown): Promise<CurveRef[]> {
+	private async pathCurves(value: unknown): Promise<CurveRef[]> {
 		const path: CurveRef[] = [];
 		for (const entry of listed(value)) {
 			if (isFields(entry) && entry.kind !== undefined) path.push(entry as unknown as CurveRef);
-			else if (isFields(entry) && entry.construction !== undefined) throw new Error('Splines of the construction are paths for pipe, sweep, surface_sweep and path_pattern. Here, give curves of a sketch or edges.');
 			else if (isFields(entry) && entry.sketch !== undefined) {
 				onlyFields(entry, ['sketch', 'curves'], 'path');
 				const sketch = this.sketchId(entry.sketch);

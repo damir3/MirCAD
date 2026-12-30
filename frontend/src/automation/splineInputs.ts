@@ -130,7 +130,7 @@ async function readSpline(input: Fields, refs: References, now?: ConstructionDef
 }
 
 export const splineMaker: ConstructionMaker = {
-	summary: 'A smooth curve in space through points, for a cable, a hose or a bent wire. The answer gives where its points are, its length, and leastBendRadius: a pipe along it needs a diameter below twice that.',
+	summary: 'A smooth curve in space through points, for a path, or a curve of a surface: see surface_loft, patch, ruled, surface_revolution and surface_sweep. The answer gives where its points are, its length, and leastBendRadius: a pipe along it needs a diameter below twice that.',
 	fields: {
 		points: `From 2 to ${mostPoints} in order; each is ${pointForms}. A form with braces also takes "offset": [x, y, z], from that place along the axes of the part. `
 			+ 'The points belong to the spline. Take { "construction": id } only for a point that other operations use too: the spline then follows it.',

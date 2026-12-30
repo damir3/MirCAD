@@ -149,8 +149,38 @@ test('a document keeps a path along a spline, and refuses one that is not there'
 	for (const path of [[{ ...along, id: 77 }], [point]]) {
 		assert.throws(() => reread(project([pipe(20, { path })])), /spline dependency/);
 	}
-	const patch = { kind: 'patch', id: 20, boundary: [along] } as unknown as Feature;
-	assert.throws(() => reread(project([patch])), /Invalid Patch path/, 'A surface has no side along a spline');
+	const loft: Feature = { kind: 'surface_loft', id: 20, profiles: [[along], [{ ...along, id: 10 }]] };
+	const file = reread(project([loft], [...construction(), fit(10, [2, 4, 5])]));
+	assert.ok(file.features[0].kind === 'surface_loft');
+	assert.deepEqual(file.features[0].profiles, loft.profiles);
+	assert.deepEqual([...planDeletion(file, { kind: 'construction', id: spline }, new Map())!.features], [20]);
+	assert.throws(() => reread(project([loft])), /spline dependency/);
+	const patch: Feature = { kind: 'patch', id: 20, boundary: [along] };
+	const ruled: Feature = { kind: 'ruled', id: 20, edges: [along], mode: 'direction', distance: 5, angle: 0, axis: { kind: 'global', axis: 'Z' } };
+	for (const surface of [patch, ruled]) {
+		const kept = reread(project([surface]));
+		assert.deepEqual(kept.features[0].kind === 'patch' ? kept.features[0].boundary : kept.features[0].kind === 'ruled' && kept.features[0].edges, [along]);
+		assert.deepEqual([...planDeletion(kept, { kind: 'construction', id: spline }, new Map())!.features], [20]);
+		assert.throws(() => reread(project([surface], [])), /spline dependency/);
+	}
+	const profile = [along];
+	const turned: Feature = { kind: 'surface_revolution', id: 20, sketch: null, curves: [], profile, axis: { kind: 'global', axis: 'Z' }, extent: 'full', direction: 'one', angle: 360, angle2: 0 };
+	const carried: Feature = { kind: 'surface_sweep', id: 20, sketch: null, curves: [], profile, path: [{ ...along, id: 10 }], chainSelection: true, orientation: 'parallel', twist: 0, endScale: 1 };
+	for (const [surface, items] of [[turned, construction()], [carried, [...construction(), fit(10, [2, 4, 5])]]] as const) {
+		const kept = reread(project([surface], [...items]));
+		const made = kept.features[0];
+		assert.ok(made.kind === 'surface_revolution' || made.kind === 'surface_sweep');
+		assert.deepEqual([made.sketch, made.curves, made.profile], [null, [], profile]);
+		assert.deepEqual([...planDeletion(kept, { kind: 'construction', id: spline }, new Map())!.features], [20]);
+		assert.throws(() => reread(project([surface], [])), /spline dependency/);
+		for (const wrong of [[], [along, along], [{ kind: 'sketch', sketch: 1, curve: 'a' } as never]]) {
+			assert.throws(() => reread(project([{ ...surface, profile: wrong }], [...items])), /edges and splines of the surface|sketch/i);
+		}
+	}
+	// An edge of a profile ties the surface to its body.
+	const rim = { kind: 'edge', body: 20, edge: { face: { feature: 20, role: 'top' }, border: 'side' } } as const;
+	const trimmed = reread(project([box(20), { ...turned, id: 21, profile: [rim, along] }]));
+	assert.deepEqual([...planDeletion(trimmed, { kind: 'feature', id: 20 }, new Map())!.features], [20, 21]);
 	assert.ok(samePathItem(along, { ...along }) && !samePathItem(along, { ...along, id: 1 }) && !samePathItem(along, { kind: 'sketch', sketch: spline, curve: 'a' }));
 });
 
