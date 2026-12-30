@@ -1,6 +1,7 @@
 import type { Box3 } from 'three';
 import './style.css';
 import { waitFor } from './blocked';
+import { keepFieldEventsInside } from './fieldEvents';
 import { createInspectorPopup } from './inspectorPopup';
 import { datumFrame, roundCoord } from './modelInputs';
 import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
@@ -155,6 +156,7 @@ for (const icon of Array.from(document.querySelectorAll<HTMLElement>('[data-icon
 }
 
 initTheme();
+keepFieldEventsInside(document.body);
 applyUiCssStyles(document.documentElement);
 
 let view: ReturnType<typeof createViewport> | undefined;
