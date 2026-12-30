@@ -4,6 +4,7 @@ import { connectMirCAD, projectionHost, reportGridVisibility } from './mircad-em
 void startSketcher({
 	svgAction: 'export',
 	useFileNameAsSketchName: false,
+	annotations: false,
 	onReady: connectMirCAD,
 	onGridVisibilityChange: reportGridVisibility,
 	projectionHost: parent === window ? undefined : projectionHost,

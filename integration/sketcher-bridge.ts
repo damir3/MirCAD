@@ -567,12 +567,9 @@ export function connectMirCAD({
 	document.documentElement.classList.add('mircad-sketcher');
 	document.title = 'MirCAD';
 	document.querySelector('.brand-title')!.textContent = 'MirCAD';
-	const brandIcon = document.querySelector('.brand-icon')!;
+	const brandIcon = document.querySelector<HTMLImageElement>('.brand-icon')!;
 	brandIcon.classList.add('mircad-brand-icon');
-	const logo = document.createElement('img');
-	logo.src = new URL(`${import.meta.env.BASE_URL}mircad.svg`, document.baseURI).href;
-	logo.alt = '';
-	brandIcon.replaceChildren(logo);
+	brandIcon.src = new URL(`${import.meta.env.BASE_URL}mircad.svg`, document.baseURI).href;
 
 	const headerActions = document.querySelector('.header-actions')!;
 	const finishSketch = () => {
