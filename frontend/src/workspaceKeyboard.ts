@@ -20,10 +20,42 @@ export function cancelModelTool(): boolean {
 	return true;
 }
 
-// Use the same buttons as the inspector, including while editing a tool parameter.
+/** The field of an inspector that has the focus, and what it had when it got it. */
+let entry: { field: HTMLInputElement; value: string } | undefined;
+
+function typedField(target: EventTarget | null): HTMLInputElement | undefined {
+	return target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'number') && target.closest('.inspector-card')
+		? target : undefined;
+}
+
+/** Remembers what fields have before they are typed in, for Escape. */
+export function trackFieldEntries(root: EventTarget): void {
+	// In the capture phase, as these events do not leave the body.
+	root.addEventListener('focusin', event => {
+		const field = typedField(event.target);
+		entry = field && { field, value: field.value };
+	}, true);
+}
+
+function endFieldEntry(field: HTMLInputElement, restore: boolean): void {
+	if (restore && entry?.field === field && (field.value !== entry.value || field.validity.badInput)) {
+		field.value = entry.value;
+		for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+	}
+	field.blur();
+}
+
+// Use the same buttons as the inspector. In a field these keys first end the typing, as feature value controls
+// and popups do for theirs, and only the next one is for a button.
 export function handleToolKey(event: KeyboardEvent, mode: WorkspaceMode): boolean {
 	if (event.key !== 'Enter' && event.key !== 'Escape') return false;
 	if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+	const field = typedField(event.target);
+	if (field) {
+		event.preventDefault();
+		endFieldEntry(field, event.key === 'Escape');
+		return true;
+	}
 	const button = toolButton(mode, event.key);
 	if (!button) return false;
 	const target = event.target;

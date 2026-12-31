@@ -44,8 +44,9 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 			layout = next;
 			const editor = createDimensionPopup(fields, parameters);
 			editor.container.classList.add('mircad-tool-popup');
-			editor.onCancel = cancel;
-			editor.onCommit = commit;
+			// The first Enter or Escape after typing ends the typing. The next one is for the tool.
+			editor.onCancel = () => { if (!values.some(value => value.revert())) cancel(); };
+			editor.onCommit = () => { if (!values.some(value => value.accept())) commit(); };
 			editor.onChange = id => {
 				const field = input(id);
 				field.value = editor.getInputElement(id).value;
@@ -65,9 +66,11 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 				return createPopupValue(field, field.closest<HTMLElement>('.tool-popup-row')!, input(id), parameters);
 			});
 		}
-		for (const { id } of fields) {
+		for (const [index, { id }] of fields.entries()) {
 			const value = input(id).value;
-			if (popup.getInputElement(id).value !== value) popup.setValue(id, value);
+			if (popup.getInputElement(id).value === value) continue;
+			popup.setValue(id, value);
+			values[index].replaced();
 		}
 		if (popup.isOpen()) {
 			for (const value of values) value.render();

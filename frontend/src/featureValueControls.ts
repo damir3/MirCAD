@@ -138,22 +138,13 @@ export function createFeatureValueControls(
 		field.addEventListener('blur', () => close(evaluate(field).value === undefined, false));
 		field.addEventListener('keydown', event => {
 			if (event.isComposing || original === undefined) return;
-			switch (event.key) {
-				case 'Enter': {
-					const result = evaluate(field);
-					if (result.value === undefined) {
-						event.preventDefault();
-						render(result);
-					} else {
-						// Let the same Enter reach the inspector's OK handler.
-						close(false, true);
-					}
-					break;
-				}
-				case 'Escape':
-					close(true, true);
-					break;
-			}
+			if (event.key !== 'Enter' && event.key !== 'Escape') return;
+			// These keys end the typing of one number, not the work of the tool. The next one is for OK or Cancel.
+			event.preventDefault();
+			const result = evaluate(field);
+			if (event.key === 'Escape') close(true, true);
+			else if (result.value === undefined) render(result);
+			else close(false, true);
 		});
 		views.set(field, { render, close: () => close(false, false) });
 		render(evaluate(field));

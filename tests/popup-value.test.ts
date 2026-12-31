@@ -71,3 +71,51 @@ test('a popup field shows numbers and faulty expressions as they are', t => {
 	view.render();
 	assert.equal(shown(), '2');
 });
+
+test('Enter and Escape in a popup field first end the typing', t => {
+	const { field, view, fire, shown } = setUp(t, 'width / 2', { width: 20 });
+	assert.equal(view.accept(), false, 'nothing was typed, so the key is for the tool');
+	assert.equal(view.revert(), false);
+	const type = (text: string) => {
+		fire('beforeinput');
+		field.value = text;
+		fire('input');
+	};
+	type('width');
+	type('width * 2');
+	assert.equal(view.accept(), true);
+	assert.equal(shown(), '40');
+	assert.equal(view.accept(), false);
+
+	type('7');
+	let inputs = 0;
+	field.addEventListener('input', () => { inputs++; });
+	assert.equal(view.revert(), true);
+	assert.equal(field.value, 'width * 2');
+	assert.equal(inputs, 1, 'the sidebar takes the value back too');
+	assert.equal(shown(), '40');
+	assert.equal(view.revert(), false);
+});
+
+test('a popup field keeps a wrong value on Enter and takes it back on Escape', t => {
+	const { field, view, fire } = setUp(t, '5');
+	fire('beforeinput');
+	field.value = '5 +';
+	fire('input');
+	assert.equal(view.accept(), true);
+	assert.equal(view.accept(), true, 'the tool gets no Enter while the value is wrong');
+	assert.equal(field.value, '5 +');
+	assert.equal(view.revert(), true);
+	assert.equal(field.value, '5');
+});
+
+test('a popup field has nothing to take back once it is left or gets a value from the gizmo', t => {
+	const { field, view, fire } = setUp(t, '5');
+	for (const end of [() => fire('blur'), view.replaced]) {
+		fire('beforeinput');
+		field.value = '6';
+		end();
+		assert.equal(view.revert(), false);
+		assert.equal(field.value, '6');
+	}
+});

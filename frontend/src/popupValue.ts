@@ -17,6 +17,8 @@ export function createPopupValue(field: HTMLInputElement, row: HTMLElement, sour
 	field.before(badge, summary);
 	let editing = false;
 	let resting = false;
+	/** What the field had before the user typed in it. */
+	let before: string | undefined;
 
 	function render(): void {
 		const expression = controlExpression(field);
@@ -50,8 +52,46 @@ export function createPopupValue(field: HTMLInputElement, row: HTMLElement, sour
 		render();
 	}
 
+	/** Ends the typing with the value as it is. Returns false if nothing was typed. */
+	function accept(): boolean {
+		if (before === undefined) return false;
+		try {
+			numericFieldValue(source, parameters());
+		} catch {
+			// A wrong value has to be corrected first, or taken back.
+			return true;
+		}
+		before = undefined;
+		rest();
+		field.select();
+		return true;
+	}
+
+	/** Takes back what was typed. Returns false if nothing was. */
+	function revert(): boolean {
+		if (before === undefined) return false;
+		const previous = before;
+		before = undefined;
+		if (field.value !== previous) {
+			field.value = previous;
+			field.dispatchEvent(new Event('input', { bubbles: true }));
+		}
+		rest();
+		field.select();
+		return true;
+	}
+
+	/** The value came from elsewhere, such as the gizmo: there is no typing to take back. */
+	function replaced(): void {
+		before = undefined;
+	}
+
 	field.addEventListener('focus', edit);
-	field.addEventListener('blur', rest);
+	field.addEventListener('blur', () => {
+		before = undefined;
+		rest();
+	});
+	field.addEventListener('beforeinput', () => { before ??= field.value; });
 	field.addEventListener('mousedown', event => {
 		if (!resting || event.button !== 0) return;
 		// The caret would land at a random place of an expression that was not seen yet.
@@ -67,5 +107,5 @@ export function createPopupValue(field: HTMLInputElement, row: HTMLElement, sour
 	});
 	field.addEventListener('input', edit);
 
-	return { render, rest };
+	return { render, rest, accept, revert, replaced };
 }

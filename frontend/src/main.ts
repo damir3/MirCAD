@@ -4,7 +4,7 @@ import { waitFor } from './blocked';
 import { keepFieldEventsInside } from './fieldEvents';
 import { createInspectorPopup } from './inspectorPopup';
 import { datumFrame, roundCoord } from './modelInputs';
-import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
+import { bindWorkspaceKeyboard, cancelModelTool, trackFieldEntries } from './workspaceKeyboard';
 import { WorkspaceViewport } from './workspaceViewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 import { ModelSelectionController } from './modelSelectionController';
@@ -1434,6 +1434,7 @@ const sheetShortcuts = new Map<string, HTMLButtonElement>([
 	...commonShortcuts,
 ]);
 
+trackFieldEntries(document);
 bindWorkspaceKeyboard({
 	documentCommands,
 	documentBlocked: () => keyboardBlocked() || fileMenu.disabled,

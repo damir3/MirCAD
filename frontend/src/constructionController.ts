@@ -330,10 +330,6 @@ export class ConstructionController {
 				this.refreshConstruction();
 			};
 		}
-		// These keys end the typing of one number, not the work on the spline. The next Enter is for OK.
-		this.pointPlace.addEventListener('keydown', event => {
-			if (event.target instanceof HTMLInputElement && (event.key === 'Enter' || event.key === 'Escape')) event.preventDefault();
-		});
 		// It comes after the blur, where a field takes back what has no result.
 		this.pointPlace.addEventListener('focusout', () => this.constructionDraft?.spline?.finish());
 	}
