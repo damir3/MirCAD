@@ -299,10 +299,35 @@ test('a project downloads directly when the save picker is unavailable', async (
 	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport);
 	controller.history.record(controller.history.checkpoint(controller.project, undefined));
 
-	assert.equal(await controller.save(), false);
+	assert.equal(await controller.save(), true);
 	assert.deepEqual(downloads, ['Untitled.mircad']);
 	assert.deepEqual(names, []);
-	assert.equal(controller.history.dirty, true);
+	assert.equal(controller.history.dirty, false);
+});
+
+test('a downloaded document is not asked about again, and Save in the question goes on to open the file', async () => {
+	const downloads: string[] = [];
+	let asked = 0;
+	const controller = new DocumentController({
+		pickProjectFile: async () => undefined,
+		download: (_contents, name) => downloads.push(name),
+	}, {
+		...documentWorkspace(noop),
+		confirmReplace: async () => { asked++; return 'save'; },
+	}, () => 1, noop, unexpectedStepImport);
+	const file = new File([await writeProjectFile(emptyProject())], 'next.mircad');
+	const change = () => controller.history.record(controller.history.checkpoint(controller.project, undefined));
+
+	change();
+	await controller.save();
+	assert.equal(await controller.openFile(file), true);
+	controller.completeOpen(1, []);
+	assert.equal(asked, 0);
+
+	change();
+	assert.equal(await controller.openFile(file), true);
+	assert.equal(asked, 1);
+	assert.deepEqual(downloads, ['Untitled.mircad', 'next.mircad']);
 });
 
 test('native file opening accepts only version 6 documents', async () => {

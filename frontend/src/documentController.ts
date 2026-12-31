@@ -604,9 +604,10 @@ export class DocumentController {
 			if (this.current !== activeProject) return false;
 			if (!handle) {
 				this.files.download(contents, suggestedName, projectFileType);
+				// The browser does not report whether a download completes or is canceled, so it counts as saved.
+				this.history.save(version);
 				this.workspace.show('Document download started.');
-				// The browser does not report whether a download completes or is canceled.
-				return false;
+				return true;
 			}
 			const stream = await handle.createWritable();
 			await stream.write(contents);
