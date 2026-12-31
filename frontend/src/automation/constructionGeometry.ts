@@ -3,6 +3,7 @@ import { constructionModes, pointReferenceInputs, resolveConstruction, type Cons
 import { resolveSketchPoint } from '../constructionSnap';
 import { bodySources } from '../jointSnaps';
 import { sketchCurves, sketchPoint, type Point3, type SketchPlane } from '../modelProtocol';
+import { parameterGraph } from '../parameters';
 import type { PlacedSketch } from '../partBuildService';
 import { sketchPathCurve } from '../pathCurve';
 import { sketchAxis } from '../project';
@@ -22,7 +23,7 @@ export async function constructionResolver(model: Pick<ModelBefore, 'geometry' |
 	}
 	const planes: Record<number, SketchPlane> = Object.fromEntries([...sketches].map(([id, { plane }]) => [id, plane]));
 	const { bodies } = await model.geometry();
-	const sources = bodySources({ bodies: [...bodies], sketchPlanes: planes });
+	const sources = bodySources({ bodies: [...bodies], sketchPlanes: planes, parameters: parameterGraph(model.project.parameters).values });
 	return resolveConstruction(items, {
 		...sources,
 		mesh: id => model.project.references?.find(entry => entry.id === id),

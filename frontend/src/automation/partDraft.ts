@@ -1,5 +1,5 @@
 import { Box3, Vector3 } from 'three';
-import { constructionModes, type ConstructionItem } from '../construction';
+import { constructionExpressions, constructionModes, currentConstruction, type ConstructionItem } from '../construction';
 import type { Assembly } from '../assembly';
 import { renamedProject } from '../documentInsert';
 import { holeLocalPoint } from '../holeParameters';
@@ -94,8 +94,9 @@ const maxMeshCurves = 200;
 const plainText = new Set(['as', 'name', 'comment', 'expression']);
 
 /** Every expression a part holds. */
-function partExpressions({ features, sections, sketches, sheetRule }: Pick<Project, 'features' | 'sections' | 'sketches' | 'sheetRule'>): string[] {
+function partExpressions({ construction, features, sections, sketches, sheetRule }: Pick<Project, 'construction' | 'features' | 'sections' | 'sketches' | 'sheetRule'>): string[] {
 	const result = [...features, ...sections ?? [], ...(sheetRule ? [sheetRule] : [])].flatMap(({ expressions }) => Object.values(expressions ?? {}));
+	result.push(...construction.flatMap(constructionExpressions));
 	for (const { snapshot } of sketches) {
 		mapSketchExpressions(snapshot, expression => {
 			result.push(expression);
@@ -267,6 +268,7 @@ export class PartDraft {
 			if (failed === name || !before.errors.has(failed)) throw new Error(`${failed}: ${message}`);
 		}
 		for (const [changed, value] of after.values) if (before.values.get(changed) !== value) this.changedParameters.add(changed);
+		this.project.construction = currentConstruction(this.project.construction, after.values);
 	}
 
 	private renameParameter(name: string, to: string): void {
@@ -292,9 +294,10 @@ export class PartDraft {
 		const users = [
 			...this.project.parameters.filter(entry => mentions([entry.expression])).map(entry => `parameter ${entry.name}`),
 			...this.project.features.filter(feature => mentions(Object.values(feature.expressions ?? {}))).map(({ id }) => `“${this.context.featureName(this.project, id)}”`),
+			...this.project.construction.filter(item => mentions(constructionExpressions(item))).map(item => `“${item.name}”`),
 			...(this.project.sections ?? []).filter(section => mentions(Object.values(section.expressions ?? {}))).map(section => `“${section.name}”`),
 			...(mentions(Object.values(this.project.sheetRule?.expressions ?? {})) ? ['the sheet metal rule'] : []),
-			...this.project.sketches.filter(sketch => mentions(partExpressions({ features: [], sketches: [sketch] }))).map(sketch => `“${sketch.name}”`),
+			...this.project.sketches.filter(sketch => mentions(partExpressions({ construction: [], features: [], sketches: [sketch] }))).map(sketch => `“${sketch.name}”`),
 			...otherParts.filter(({ project }) => mentions(renamed(partExpressions(project)))).map(part => `part “${part.name}”`),
 			...(mentions(renamed(this.jointExpressions())) ? ['the joints of the assembly'] : []),
 		];
@@ -360,7 +363,7 @@ export class PartDraft {
 	private async addConstruction({ op: _op, as, name, ...input }: Extract<PartOperation, { op: 'add_construction' }>): Promise<void> {
 		const before = this.before(this.marker);
 		const refs = new References(before);
-		const definition = await readConstructionInput(input, refs);
+		const definition = await readConstructionInput(input, refs, this.values);
 		const id = nextItemId(this.project);
 		const item: ConstructionItem = { id, name: name?.trim().slice(0, nameLimit) || constructionModes[definition.mode].label, ...definition };
 		const geometry = await this.placed(item, before);
@@ -378,7 +381,7 @@ export class PartDraft {
 		const place = entries.findIndex(entry => entry.id === id);
 		const before = this.before(place > 0 ? entries[place - 1].id : null);
 		const refs = new References(before);
-		const item: ConstructionItem = { id, name, ...await readConstructionInput(input, refs, construction[index]) };
+		const item: ConstructionItem = { id, name, ...await readConstructionInput(input, refs, this.values, construction[index]) };
 		const changed = { ...this.project, construction: construction.map(entry => entry === construction[index] ? item : entry) };
 		if (isCircular(changed) && !isCircular(this.project)) throw new Error(`This would make “${name}” from something that is made from it.`);
 		const geometry = await this.placed(item, before);

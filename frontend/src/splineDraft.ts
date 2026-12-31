@@ -1,6 +1,7 @@
-import type { ConstructionDefinition, ConstructionItem, ConstructionPreview, OwnPoint, SplinePoint, SplineTangent } from './construction';
+import { currentConstruction, currentDefinition, isFreePoint, renamedConstruction, type ConstructionDefinition, type ConstructionItem, type ConstructionPreview, type SplinePoint, type SplineTangent } from './construction';
 import type { Point3 } from './modelProtocol';
 import type { HistoryDirection } from './projectHistory';
+import { joinEntries, someExpressions, splitEntries, sumOf, type ValueExpressions } from './valueExpressions';
 
 interface DraftState extends Pick<ConstructionDefinition, 'inputs' | 'values' | 'tangents'> {
 	points: readonly ConstructionItem[];
@@ -18,9 +19,6 @@ export function nextConstructionName(noun: string, items: Iterable<{ name: strin
 	while (names.has(`${noun} ${suffix}`)) suffix++;
 	return `${noun} ${suffix}`;
 }
-
-/** Whether a point of a spline is given by its coordinates, and stands on nothing. */
-const isFree = (point: SplinePoint): point is Extract<OwnPoint, { kind: 'position' }> => point.kind === 'position' && !point.plane && !point.offset;
 
 /**
  * A spline while it is drawn or edited. It also changes construction points, which the project gets
@@ -115,11 +113,14 @@ export class SplineEdit {
 		const input = this.draft.inputs[index] as SplinePoint | undefined;
 		if (!input || input.kind === 'construction') return;
 		this.keep();
-		const { offset, ...anchor } = input;
+		const { offset, expressions, ...anchor } = input;
 		const id = this.nextId--;
 		const moved = offset || anchor.kind === 'position';
+		// Expressions of coordinates become those of an offset, from the origin.
+		const placed: Pick<ConstructionItem, 'inputs' | 'values'> = expressions && isFreePoint(input) ? { inputs: [{ kind: 'position', point: [0, 0, 0], normal: input.normal }], values: [...input.point] }
+			: { inputs: [anchor], values: moved ? [...offset ?? [0, 0, 0]] : [0] };
 		this.points = [...this.points, { id, name: nextConstructionName('Point', [...items, ...this.changedPoints()]), mode: moved ? 'spacePoint' : 'vertexPoint',
-			inputs: [anchor], values: moved ? [...offset ?? [0, 0, 0]] : [0] }];
+			...placed, ...someExpressions(expressions) }];
 		this.draft.inputs[index] = { kind: 'construction', id };
 	}
 
@@ -139,7 +140,13 @@ export class SplineEdit {
 		if (!anchor || !from) return;
 		this.keep();
 		const exact = (value: number) => Math.round(value * 1e6) / 1e6 + 0;
-		if (isFree(anchor)) this.draft.inputs[index] = { ...anchor, point: [exact(point[0]), exact(point[1]), exact(point[2])] };
+		const own = all.get(input.id);
+		if (own?.mode === 'spacePoint' && own.expressions && own.inputs[0].kind !== 'construction') {
+			const entries = joinEntries(own.values, own.expressions);
+			const { numbers: [x, y, z], expressions } = splitEntries(isFreePoint(anchor) ? entries.map((entry, axis) => sumOf(from[axis], entry)) : entries, point);
+			this.draft.inputs[index] = isFreePoint(anchor) ? { ...anchor, point: [x, y, z], ...someExpressions(expressions) }
+				: { ...anchor, offset: [own.values[0], own.values[1], own.values[2]], ...someExpressions(expressions) };
+		} else if (isFreePoint(anchor)) this.draft.inputs[index] = { ...anchor, point: [exact(point[0]), exact(point[1]), exact(point[2])] };
 		else {
 			const offset: Point3 = [exact(point[0] - from[0]), exact(point[1] - from[1]), exact(point[2] - from[2])];
 			this.draft.inputs[index] = offset.some(Boolean) ? { ...anchor, offset } : anchor;
@@ -180,28 +187,57 @@ export class SplineEdit {
 	pointValues(index: number | undefined, items: readonly ConstructionItem[]): Point3 | undefined {
 		const input = index === undefined ? undefined : this.draft.inputs[index] as SplinePoint | undefined;
 		if (!input) return;
-		if (input.kind !== 'construction') return isFree(input) ? input.point : input.offset ?? [0, 0, 0];
+		if (input.kind !== 'construction') return isFreePoint(input) ? input.point : input.offset ?? [0, 0, 0];
 		const item = this.applied(items).find(({ id }) => id === input.id);
 		return item?.mode === 'spacePoint' ? [item.values[0], item.values[1], item.values[2]] : undefined;
 	}
 
-	/** Moves a point to other values. All that comes before `done` is one step. */
-	movePoint(index: number, values: Point3, items: readonly ConstructionItem[], done: boolean): void {
+	/** What gives the values of a point that follow parameters. */
+	pointExpressions(index: number | undefined, items: readonly ConstructionItem[]): ValueExpressions | undefined {
+		const input = index === undefined ? undefined : this.draft.inputs[index] as SplinePoint | undefined;
+		return input?.kind === 'construction' ? this.applied(items).find(({ id }) => id === input.id)?.expressions : input?.expressions;
+	}
+
+	/**
+	 * Moves a point to other values. All that comes before `done` is one step. Without new expressions, those
+	 * of the values that change are gone.
+	 */
+	movePoint(index: number, values: Point3, items: readonly ConstructionItem[], done: boolean, given?: ValueExpressions): void {
 		const now = this.pointValues(index, items);
-		if (now?.some((value, axis) => value !== values[axis])) {
+		const before = this.pointExpressions(index, items);
+		const { expressions } = someExpressions(given ?? before?.map((expression, axis) => values[axis] === now?.[axis] ? expression : null));
+		if (now && (now.some((value, axis) => value !== values[axis]) || JSON.stringify(before) !== JSON.stringify(expressions))) {
 			this.goOn();
 			const { inputs } = this.draft;
 			const input = inputs[index] as SplinePoint;
 			if (input.kind === 'construction') {
 				const item = this.applied(items).find(({ id }) => id === input.id)!;
-				this.points = [...this.points.filter(({ id }) => id !== item.id), { ...item, values: [...values] }];
-			} else if (isFree(input)) inputs[index] = { ...input, point: [...values] };
-			else {
-				const { offset: _offset, ...anchor } = input;
-				inputs[index] = values.some(Boolean) ? { ...anchor, offset: [...values] } : anchor;
+				const { expressions: _before, ...rest } = item;
+				this.points = [...this.points.filter(({ id }) => id !== item.id), { ...rest, values: [...values], ...(expressions ? { expressions } : {}) }];
+			} else {
+				const { offset: _offset, expressions: _before, ...anchor } = input;
+				if (isFreePoint(input)) inputs[index] = { ...input, point: [...values], expressions };
+				else inputs[index] = expressions || values.some(Boolean) ? { ...anchor, offset: [...values], expressions } : anchor;
+				if (!expressions) delete (inputs[index] as { expressions?: ValueExpressions }).expressions;
 			}
 		}
-		if (done) this.going = false;
+		if (done) this.finish();
+	}
+
+	/** Ends the step that goes on. */
+	finish(): void {
+		this.going = false;
+	}
+
+	/** Gives the expressions the new names of parameters, also in the steps, and the numbers that they have now. */
+	changeParameters(renames: ReadonlyMap<string, string>, parameters: ReadonlyMap<string, number>): void {
+		const rename = (points: readonly ConstructionItem[]) => currentConstruction(points.map(item => renamedConstruction(item, renames)), parameters);
+		this.points = rename(this.points);
+		for (const states of Object.values(this.states)) {
+			for (const [index, state] of states.entries()) {
+				states[index] = { ...currentDefinition(renamedConstruction({ mode: this.draft.mode, ...state }, renames), parameters), points: rename(state.points) };
+			}
+		}
 	}
 
 	/** The tangent that a point has of its own. */

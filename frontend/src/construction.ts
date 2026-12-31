@@ -6,6 +6,8 @@ import type { RegionRef } from './project';
 import { planeFromNormal } from './planes';
 import { isMeshInput, placedAxis, placedMeshPoint, placedRound, type MeshAxisInput, type MeshPlaneInput, type MeshPointInput } from './meshInputs';
 import { placedDirection, placedPoint, type MeshPlacement } from './meshReference';
+import { errorMessage } from './parameters';
+import { computedValues, joinEntries, readValueExpressions, renamedExpressions, someExpressions, splitEntries, sumOf, type ValueExpressions } from './valueExpressions';
 import { heldReach, naturalHandles, splineCurve, splinePointGap, type HandleReach, type NaturalHandle } from './splineCurve';
 
 export { planeFromNormal };
@@ -140,8 +142,11 @@ export type BodyPointReference = { body: number; face: FaceKey } & (
 );
 export type SnapPointReference = BodyPointReference | { kind: 'sketchPoint'; id: number; sample: string };
 export type PointReference = ConstructionRef | SurfacePoint | SnapPointReference | MeshPointInput;
-/** A point that a spline has of its own: where it stands, and how far it is moved from there along the axes of the part. */
-export type OwnPoint = Exclude<PointReference, ConstructionRef> & { offset?: Point3 };
+/**
+ * A point that a spline has of its own: where it stands, and how far it is moved from there along the axes of the part.
+ * The expressions are of that offset, or of the coordinates of a point that stands on nothing.
+ */
+export type OwnPoint = Exclude<PointReference, ConstructionRef> & { offset?: Point3; expressions?: ValueExpressions };
 /** A point of a spline: a construction point, which others can use too, or one of its own. */
 export type SplinePoint = ConstructionRef | OwnPoint;
 export interface PointAnchor {
@@ -166,6 +171,8 @@ export interface ConstructionDefinition {
 	mode: ConstructionMode;
 	inputs: ConstructionInput[];
 	values: number[];
+	/** Of the values that follow parameters. */
+	expressions?: ValueExpressions;
 	/** Of a spline that does not run by itself: one for each of its points, or null. */
 	tangents?: (SplineTangent | null)[];
 }
@@ -218,6 +225,8 @@ export interface TangentProblem {
 }
 
 export interface ConstructionSources {
+	/** What the expressions of the items use. */
+	parameters?: ReadonlyMap<string, number>;
 	datum: (axis: DatumAxis) => SketchPlane;
 	sketch: (id: number) => SketchPlane | undefined;
 	face: (face: FaceKey) => SketchPlane | undefined;
@@ -275,7 +284,81 @@ export function constructionReferences(definition: ConstructionDefinition): Cons
 	return [...definition.inputs.flatMap(input => input.kind === 'position' && input.plane ? [input, input.plane] : [input]), ...tangentInputs(definition)];
 }
 
+/** Whether a point of a spline is given by its coordinates, and stands on nothing. */
+export function isFreePoint(input: ConstructionInput): input is Extract<OwnPoint, { kind: 'position' }> {
+	return input.kind === 'position' && !input.plane && !input.offset;
+}
+
+const origin: OwnPoint = { kind: 'position', point: [0, 0, 0], normal: [0, 0, 1] };
+
+/** Whether offsets from this place are the coordinates themselves. */
+export function isOrigin(input: ConstructionInput | undefined): boolean {
+	return Boolean(input && isFreePoint(input) && !input.point.some(Boolean));
+}
+
+/** A point in space that stands on nothing, given by its coordinates in place of an offset, so that they can follow parameters. */
+export function fromOrigin<T extends ConstructionDefinition>(definition: T): T {
+	const [anchor] = definition.inputs;
+	if (definition.mode !== 'spacePoint' || anchor?.kind !== 'position' || isOrigin(anchor)
+		|| (anchor.plane && !(anchor.plane.kind === 'datum' && anchor.plane.axis === 'XY'))) return definition;
+	const { expressions: _before, ...rest } = definition;
+	const { numbers, expressions } = splitEntries(joinEntries(definition.values, definition.expressions).map((entry, axis) => sumOf(anchor.point[axis], entry)),
+		definition.values.map((value, axis) => value + anchor.point[axis]));
+	return { ...rest as T, inputs: [origin], values: numbers, ...someExpressions(expressions) };
+}
+
+const noParameters: ReadonlyMap<string, number> = new Map();
+const axisLabel = (axis: number) => 'XYZ'[axis];
+
+/** A point of a spline with the numbers that its expressions give. */
+function computedPoint(input: ConstructionInput, parameters: ReadonlyMap<string, number>, label = axisLabel): ConstructionInput {
+	if (!('expressions' in input) || !input.expressions) return input;
+	const { expressions, offset = [0, 0, 0] } = input;
+	return isFreePoint(input) ? { ...input, point: computedValues<Point3>(input.point, expressions, parameters, label) }
+		: { ...input, offset: computedValues<Point3>(offset, expressions, parameters, label) };
+}
+
+/** The definition with the numbers that its expressions give. Throws when an expression has no result. */
+export function computedConstruction<T extends ConstructionDefinition>(definition: T, parameters: ReadonlyMap<string, number>): T {
+	const { mode, inputs, values, expressions } = definition;
+	if (!expressions && !inputs.some(input => 'expressions' in input)) return definition;
+	const fields: readonly ModeField[] = constructionModes[mode].fields;
+	return { ...definition, values: computedValues(values, expressions, parameters, index => fields[index].label),
+		inputs: inputs.map((input, index) => computedPoint(input, parameters, axis => `Point ${index + 1}, ${axisLabel(axis)}`)) };
+}
+
+/** Why an expression of the item has no result. */
+export function constructionExpressionError(definition: ConstructionDefinition, parameters: ReadonlyMap<string, number>): string | undefined {
+	try {
+		computedConstruction(definition, parameters);
+	} catch (error) {
+		return errorMessage(error);
+	}
+}
+
+/** The definition with the numbers that the parameters give now. When an expression has no result, it keeps those it had. */
+export function currentDefinition<T extends ConstructionDefinition>(definition: T, parameters: ReadonlyMap<string, number>): T {
+	return constructionExpressionError(definition, parameters) ? definition : computedConstruction(definition, parameters);
+}
+
+export function currentConstruction(items: readonly ConstructionItem[], parameters: ReadonlyMap<string, number>): ConstructionItem[] {
+	return items.map(item => currentDefinition(item, parameters));
+}
+
+export function constructionExpressions({ inputs, expressions }: Pick<ConstructionDefinition, 'inputs' | 'expressions'>): string[] {
+	return [expressions, ...inputs.map(input => 'expressions' in input ? input.expressions : undefined)]
+		.flatMap(list => list?.filter(expression => expression !== null) ?? []);
+}
+
+/** The definition with the new names of parameters in its expressions. */
+export function renamedConstruction<T extends Pick<ConstructionDefinition, 'inputs' | 'expressions'>>(definition: T, renames: ReadonlyMap<string, string>): T {
+	if (!constructionExpressions(definition).length) return definition;
+	return { ...definition, ...renamedExpressions(definition.expressions, renames),
+		inputs: definition.inputs.map(input => 'expressions' in input ? { ...input, ...renamedExpressions(input.expressions, renames) } : input) };
+}
+
 export function resolveConstruction(items: readonly ConstructionItem[], sources: ConstructionSources) {
+	const { parameters = noParameters } = sources;
 	const resolved = new Map<number, ConstructionPreview | undefined>();
 	const byId = new Map(items.map(item => [item.id, item]));
 
@@ -331,7 +414,13 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		}
 	}
 
-	function resolvePoint(input: ConstructionInput): { point: Vector3; normal: Vector3 } | undefined {
+	function resolvePoint(given: ConstructionInput): { point: Vector3; normal: Vector3 } | undefined {
+		let input: ConstructionInput;
+		try {
+			input = computedPoint(given, parameters);
+		} catch {
+			return;
+		}
 		const place = anchorPoint(input);
 		if (place && 'offset' in input && input.offset) place.point.add(new Vector3(...input.offset));
 		return place;
@@ -588,7 +677,14 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		return path && { geometry: { kind: 'curve', curve, path }, handles: handles.map(handle => handle.toArray()), reaches };
 	}
 
-	function evaluate({ mode, inputs, values, tangents }: ConstructionDefinition): ConstructionPreview | undefined {
+	function evaluate(definition: ConstructionDefinition): ConstructionPreview | undefined {
+		let computed: ConstructionDefinition;
+		try {
+			computed = computedConstruction(definition, parameters);
+		} catch {
+			return;
+		}
+		const { mode, inputs, values, tangents } = computed;
 		const spec = constructionModes[mode];
 		if (!validInputCount(mode, inputs.length) || values.length !== spec.fields.length || !values.every(Number.isFinite)) return;
 		const [a, b, c] = inputs;
@@ -855,9 +951,12 @@ function readConstructionInput(value: unknown, mode: ConstructionPickMode): Cons
 		throw new Error('Invalid construction face.');
 	}
 	const point = readPointReference(input, mode !== 'snapPoint');
-	if (input.offset === undefined) return point;
+	if (input.offset === undefined && input.expressions === undefined) return point;
 	if (mode !== 'splinePoint' || point.kind === 'construction') throw new Error('Invalid construction point.');
-	return { ...point, offset: readVector(input.offset) };
+	const own: OwnPoint = { ...point, ...(input.offset === undefined ? {} : { offset: readVector(input.offset) }) };
+	// Expressions of an offset have its numbers next to them.
+	if (input.expressions !== undefined && !own.offset && !isFreePoint(own)) throw new Error('Invalid construction point.');
+	return { ...own, ...readValueExpressions(input.expressions, 3) };
 }
 
 function readTangent(value: unknown): SplineTangent | null {
@@ -948,7 +1047,9 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 			|| !Array.isArray(item.values) || item.values.length !== spec.fields.length
 			|| !item.values.every(entry => typeof entry === 'number' && Number.isFinite(entry))
 			|| !validOptions(spec.fields, item.values)) throw new Error('Invalid construction definition.');
-		return { id: unique(item.id), name: item.name.trim().slice(0, 120), mode,
+		const { expressions } = readValueExpressions(item.expressions, spec.fields.length);
+		if (expressions?.some((expression, index) => expression !== null && 'options' in spec.fields[index])) throw new Error('Invalid construction definition.');
+		return { id: unique(item.id), name: item.name.trim().slice(0, 120), mode, ...(expressions ? { expressions } : {}),
 			inputs: item.inputs.map((input, index) => readConstructionInput(input, constructionPickMode(mode, index))), values: item.values,
 			...readTangents(item.tangents, mode, item.inputs.length) };
 	});

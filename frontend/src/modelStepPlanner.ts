@@ -1,6 +1,6 @@
 import { alignMatrix, alignSnapFrame, type AlignSnap } from './align';
 import { sketchPathCurve } from './pathCurve';
-import { resolveConstruction, type PointReference, type SnapPointReference, type SplineGeometry } from './construction';
+import { constructionExpressionError, constructionExpressions, resolveConstruction, type PointReference, type SnapPointReference, type SplineGeometry } from './construction';
 import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
 import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extrudeGizmo';
@@ -74,6 +74,7 @@ export async function prepareModelSteps(
 	let resolvingSplitBodies = false;
 	const sketchResults = new Map(project.sketches.map(sketch => [sketch.id, sketchParameterResults(sketch.snapshot, context.parameters())]));
 	const validateGeometry = project.features.some(feature => feature.expressions) || Boolean(project.sheetRule?.expressions)
+		|| project.construction.some(item => constructionExpressions(item).length > 0)
 		|| [...sketchResults.values()].some(results => results.length > 0);
 	let validatedPrefix = steps.length;
 	const block = (feature: Feature, message: string) => {
@@ -214,6 +215,7 @@ export async function prepareModelSteps(
 			}
 		}
 		const resolver = resolveConstruction(project.construction, {
+			parameters: context.parameters(),
 			datum: axis => datumFrame({ axis, offset: 0 }),
 			sketch: id => sketches.get(id)?.plane,
 			face: face => bodySources.get(JSON.stringify({ kind: 'face', face }))?.frame,
@@ -273,6 +275,15 @@ export async function prepareModelSteps(
 		const step = steps.find(candidate => candidate.id === id);
 		return step?.kind === 'primitive' && step.shape.type === 'gear' ? step.shape : undefined;
 	};
+	/** The construction items with an expression that has no result, and why. */
+	const brokenItems = new Map(project.construction.flatMap(item => {
+		const error = constructionExpressionError(item, context.parameters());
+		return error ? [[item.id, `${item.name}: ${error}`] as const] : [];
+	}));
+	const brokenConstruction = (feature: Feature): string | undefined => {
+		if (!brokenItems.size) return;
+		for (const input of featurePointInputs(project, feature)) if (input.kind === 'construction' && brokenItems.has(input.id)) return brokenItems.get(input.id);
+	};
 	features: for (const saved of targetFeatures) {
 		const resolved = resolvePartFeature(project, saved, context.parameters());
 		let feature = resolved.feature;
@@ -295,8 +306,9 @@ export async function prepareModelSteps(
 			}
 			continue;
 		}
-		if (missing || resolved.error) {
-			block(feature, resolved.error ?? missing!);
+		const problem = resolved.error ?? missing ?? brokenConstruction(feature);
+		if (problem) {
+			block(feature, problem);
 			if (points.length && !validateGeometry) chain.block(feature);
 			continue;
 		}

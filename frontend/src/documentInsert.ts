@@ -1,5 +1,6 @@
 import { Box3, Vector3 } from 'three';
 import { emptyAssembly, nextJointIndex, nextOccurrenceIndex, poseMatrix, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import { renamedConstruction } from './construction';
 import type { MeshData } from './meshData';
 import { nextMaterialId, sameMaterial, uniqueMaterialName, type DocumentMaterial } from './materials';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
@@ -55,8 +56,8 @@ function renameAll(expressions: Expressions | undefined, renames: ReadonlyMap<st
 export function renameDocumentParameters(parts: readonly PartRecord[], assembly: Assembly | undefined, renames: ReadonlyMap<string, string>) {
 	const mentions = (value: unknown) => usedParameters(value, [...renames.keys()].map(name => ({ name, expression: '' }))).length > 0;
 	const renamedParts = parts.map(part => {
-		const { features, sections, sketches, sheetRule } = part.project;
-		return renames.size && mentions({ features, sections, sketches, sheetRule })
+		const { construction, features, sections, sketches, sheetRule } = part.project;
+		return renames.size && mentions({ construction, features, sections, sketches, sheetRule })
 			? partRecord(part.id, part.name, renamedProject(part.project, renames), part.scene) : part;
 	});
 	let renamedAssembly = assembly;
@@ -76,6 +77,7 @@ export function renamedProject(project: Project, renames: ReadonlyMap<string, st
 	for (const feature of copy.features) {
 		if (feature.expressions) feature.expressions = renameAll(feature.expressions, renames);
 	}
+	copy.construction = copy.construction.map(item => renamedConstruction(item, renames));
 	for (const section of copy.sections ?? []) {
 		if (section.expressions) section.expressions = renameAll(section.expressions, renames);
 	}

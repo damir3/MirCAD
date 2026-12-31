@@ -868,9 +868,9 @@ const bomDialog = new BomDialog();
 const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
-// Construction items have no expressions, and mesh simplification makes no feature.
+// Neither mesh simplification nor the handle of a spline follows parameters. The other fields of construction are made as its mode asks.
 const featureValueControls = createFeatureValueControls(
-	Array.from(document.querySelectorAll<HTMLInputElement>('form:not(#mesh-simplify-panel, #construction-settings) input[type="number"]')), () => documents.parameterValues,
+	Array.from(document.querySelectorAll<HTMLInputElement>('form:not(#mesh-simplify-panel) input[type="number"]:not(#spline-tangent-length)')), () => documents.parameterValues,
 );
 
 const edgeTools = new EdgeToolController(workspace);

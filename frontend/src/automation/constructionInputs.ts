@@ -1,12 +1,14 @@
 import { faceIndex } from '../modelInputs';
-import { constructionModes, pathExtent, type ConstructionDefinition, type ConstructionInput, type ConstructionMode } from '../construction';
+import { computedConstruction, constructionModes, pathExtent, type ConstructionDefinition, type ConstructionInput, type ConstructionMode } from '../construction';
 import { meshPlaneForms } from './meshPlaces';
 import { axisForms, planeForms, pointForms, type Places } from './places';
 import type { PartOperation } from './protocol';
 import { isFields, onlyFields, type Fields, type References } from './references';
-import { splineMaker } from './splineInputs';
+import { entryOf, someExpressions, splitEntries, sumOf, type Entry } from '../valueExpressions';
+import { isPlace, readPlace, splineMaker } from './splineInputs';
 
-export type MadeConstruction = Omit<ConstructionDefinition, 'mode'>;
+/** The values are numbers, or expressions that are still to be computed. */
+export type MadeConstruction = Pick<ConstructionDefinition, 'inputs' | 'tangents'> & { values: readonly Entry[] };
 
 /** A plane, an axis, a point or a spline as an agent makes it. */
 export interface ConstructionMaker {
@@ -23,10 +25,10 @@ export interface ConstructionMaker {
 
 const points = `each point is ${pointForms}`;
 
-function number(input: Fields, key: string, fallback = 0): number {
+function number(input: Fields, key: string, fallback = 0): Entry {
 	const value = input[key] ?? fallback;
-	if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} is a number: construction items do not follow parameters.`);
-	return value;
+	if (typeof value !== 'string' && !Number.isFinite(value)) throw new Error(`${key} is a number, or an expression as a string.`);
+	return entryOf(value as Entry);
 }
 
 async function several<T>(input: Fields, key: string, count: number, read: (value: unknown, what: string) => Promise<T>): Promise<T[]> {
@@ -151,11 +153,16 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 		},
 	},
 	spacePoint: {
-		summary: 'A point, moved along the axes of the part.', fields: { point: pointForms, offset: '[x, y, z]' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: [0, 0, 15] },
+		summary: 'A point, moved along the axes of the part.', fields: { point: `${pointForms}. The numbers of [x, y, z] can be expressions.`, offset: '[x, y, z]: numbers or expressions.' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: [0, 0, 15] },
 		read: async (input, { places }) => {
-			const { offset = [0, 0, 0] } = input;
-			if (!Array.isArray(offset) || offset.length !== 3 || !offset.every(Number.isFinite)) throw new Error('offset is three numbers: construction items do not follow parameters.');
-			return { inputs: [await places.point(input.point, 'point')], values: offset as number[] };
+			const { point, offset = [0, 0, 0] } = input;
+			if (!isPlace(offset)) throw new Error('offset is [x, y, z]: numbers, or expressions as strings.');
+			const moved = readPlace(offset);
+			// Expressions are of the offset, so a point that has them in its coordinates is moved from the origin.
+			if (isPlace(point) && point.some(entry => typeof entry === 'string')) {
+				return { inputs: [await places.point([0, 0, 0], 'point')], values: readPlace(point).map((entry, axis) => sumOf(entry, moved[axis])) };
+			}
+			return { inputs: [await places.point(point, 'point')], values: moved };
 		},
 	},
 	vertexPoint: {
@@ -168,13 +175,15 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 export const constructionModeNames = Object.keys(constructionInputs) as ConstructionMode[];
 
 /** The definition that an agent gives, as the part keeps it. */
-export async function readConstructionInput({ mode, ...input }: Fields, refs: References, now?: ConstructionDefinition): Promise<ConstructionDefinition> {
+export async function readConstructionInput({ mode, ...input }: Fields, refs: References, parameters: ReadonlyMap<string, number>, now?: ConstructionDefinition): Promise<ConstructionDefinition> {
 	if (typeof mode !== 'string' || !Object.hasOwn(constructionInputs, mode)) throw new Error(`mode is one of: ${constructionModeNames.join(', ')}.`);
 	const { fields, needed, instead, read } = constructionInputs[mode as ConstructionMode];
 	onlyFields(input, Object.keys(fields), mode);
 	const missing = instead && input[instead] !== undefined ? [] : needed.filter(key => input[key] === undefined);
 	if (missing.length) throw new Error(`${mode} needs ${missing.join(' and ')}.`);
-	return { mode: mode as ConstructionMode, ...await read(input, refs, now) };
+	const { values, ...made } = await read(input, refs, now);
+	const { numbers, expressions } = splitEntries(values);
+	return computedConstruction({ mode: mode as ConstructionMode, ...made, values: numbers, ...someExpressions(expressions) }, parameters);
 }
 
 const block: PartOperation[] = [
@@ -191,7 +200,7 @@ export const constructionExample = (): PartOperation[] => [
 export const constructionGuide = {
 	summary: 'Planes, axes, points and splines that other operations refer to: { "op": "add_construction", "as", "name", "mode", and the fields of the mode }. edit_construction with id, a mode and its fields gives an item another definition.',
 	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A spline is a path in space for pipe, sweep, surface_sweep, path_pattern and planeAlongPath: "path": { "construction": "$name" }. Surfaces go through splines too: the profiles of surface_loft, the boundary of patch, the edges of ruled, and, as "profile" in place of a sketch, the profile of surface_revolution and surface_sweep. A sketch keeps the plane as it was when it was drawn.',
-	numbers: 'Offsets and angles are plain numbers, without expressions.',
+	numbers: 'Offsets, angles, distances, and the coordinates and offsets of a spacePoint and of the points of a spline are numbers, or expressions as strings, such as "width / 2" or "-radius * cos(angle)", which follow the parameters. They may be zero or negative. Coordinates in other places are plain numbers.',
 	modes: Object.fromEntries(constructionModeNames.map(mode => {
 		const { summary, fields, needed } = constructionInputs[mode];
 		return [mode, { makes: constructionModes[mode].kind, summary, needs: needed, fields }];

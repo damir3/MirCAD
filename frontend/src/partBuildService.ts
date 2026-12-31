@@ -28,6 +28,8 @@ export interface PartBuild {
 	splitBodies?: ReadonlyMap<number, number[]>;
 	/** Construction items before the timeline marker, for joints to attach to. */
 	construction?: ConstructionItem[];
+	/** What the expressions of those items use. */
+	parameters?: ReadonlyMap<string, number>;
 	/** Planes of sketches drawn on origin planes, which construction items may use. */
 	sketchPlanes?: Record<number, SketchPlane>;
 	/** Where the meshes stand that construction items may use. */
@@ -98,7 +100,7 @@ function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMateria
 }
 
 /** What joints can attach to besides the bodies: construction items before the marker and the planes they may stand on. */
-function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes' | 'meshes'> {
+function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'parameters' | 'sketchPlanes' | 'meshes'> {
 	const entries = resolveTimelineEntries(project);
 	const active = new Set(entries.slice(0, timelineSlot(entries, marker)).flatMap(entry => entry.kind === 'construction' ? [entry.id] : []));
 	const construction = project.construction.filter(item => active.has(item.id));
@@ -109,7 +111,7 @@ function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuil
 		const plane = sketch.plane ?? { axis: 'XY', offset: 0 };
 		sketchPlanes[sketch.id] = 'axis' in plane ? datumFrame(plane) : plane;
 	}
-	return { construction, sketchPlanes, meshes: new Map((project.references ?? []).map(entry => [entry.id, entry])) };
+	return { construction, parameters: parameterGraph(project.parameters).values, sketchPlanes, meshes: new Map((project.references ?? []).map(entry => [entry.id, entry])) };
 }
 
 /**

@@ -30,7 +30,7 @@ export function createFeatureValueControls(
 		return result.value ?? NaN;
 	}
 
-	for (const field of fields) {
+	function add(field: HTMLInputElement): void {
 		const group = field.parentElement!;
 		const label = group.parentElement!.querySelector<HTMLLabelElement>('label')!;
 		const suffix = field.nextElementSibling;
@@ -158,12 +158,16 @@ export function createFeatureValueControls(
 		views.set(field, { render, close: () => close(false, false) });
 		render(evaluate(field));
 	}
+	for (const field of fields) add(field);
 
 	return {
 		number,
+		/** Makes such a control of a field that is put in the document later. It goes with the field. */
+		add,
 		refresh() {
 			for (const [field, view] of views) {
-				if (field.closest('[hidden]:not(.inspector-inline-editor)')) view.close();
+				if (!field.isConnected) views.delete(field);
+				else if (field.closest('[hidden]:not(.inspector-inline-editor)')) view.close();
 				else view.render(evaluate(field));
 			}
 		},

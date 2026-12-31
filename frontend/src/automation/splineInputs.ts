@@ -1,12 +1,13 @@
 import { faceIndex } from '../modelInputs';
 import { Vector3 } from 'three';
-import { constructionModes, constructionReferences, type ConstructionDefinition, type ConstructionInput, type SplinePoint } from '../construction';
+import { constructionModes, constructionReferences, type ConstructionDefinition, type ConstructionInput, type OwnPoint, type SplinePoint } from '../construction';
 import type { Point3 } from '../modelProtocol';
 import { heldReach } from '../splineCurve';
 import { SplineEdit, type BoundTangent } from '../splineDraft';
 import type { ConstructionMaker, MadeConstruction } from './constructionInputs';
 import { pointForms } from './places';
-import { isFields, isTriple, onlyFields, readDirection, type Fields, type References } from './references';
+import { entryOf, joinEntries, someExpressions, splitEntries, type Entry } from '../valueExpressions';
+import { isFields, onlyFields, readDirection, type Fields, type References } from './references';
 
 const { count: mostPoints } = constructionModes.fitSpline;
 const aligns = ['normal', 'tangent'] as const;
@@ -56,14 +57,27 @@ async function readTangent(value: unknown, count: number, refs: References, what
 	return { ...turned, bound: { kind: 'face', face: { kind: round ? 'faceAxis' : 'face', face }, align: align as 'normal' | undefined ?? 'normal' } };
 }
 
-/** A place that the spline goes through, with an offset from it. */
+/** Whether these are three numbers or expressions. */
+export const isPlace = (value: unknown): value is Entry[] => Array.isArray(value) && value.length === 3 && value.every(entry => typeof entry === 'string' || Number.isFinite(entry));
+export const readPlace = (value: readonly Entry[]): Entry[] => value.map(entryOf);
+
+/** A place that the spline goes through, with an offset from it. Its expressions are still to be computed. */
 async function readPoint(value: unknown, refs: References, what: string): Promise<SplinePoint> {
+	const triple = (entries: readonly Entry[]) => {
+		const { numbers: [x, y, z], expressions } = splitEntries(readPlace(entries));
+		return { numbers: [x, y, z] satisfies Point3, follows: someExpressions(expressions) };
+	};
+	if (isPlace(value)) {
+		const { numbers, follows } = triple(value);
+		return { ...await refs.places.point(numbers, what) as OwnPoint, ...follows };
+	}
 	if (!isFields(value) || value.offset === undefined) return refs.places.point(value, what);
 	const { offset, ...place } = value;
-	if (!isTriple(offset)) throw new Error(`${what}: offset is [x, y, z]: construction items do not follow parameters.`);
+	if (!isPlace(offset)) throw new Error(`${what}: offset is [x, y, z]: numbers, or expressions as strings.`);
 	const point = await refs.places.point(place, what);
 	if (point.kind === 'construction') throw new Error(`${what}: a construction point has no offset here. Move the point itself with edit_construction.`);
-	return { ...point, offset };
+	const { numbers, follows } = triple(offset);
+	return { ...point, offset: numbers, ...follows };
 }
 
 /** The spline as it is, with some of its points in other places. */
@@ -71,7 +85,8 @@ async function movedSpline({ move, ...rest }: Fields, refs: References, now: Con
 	onlyFields(rest, [], 'fitSpline, with move,');
 	if (now?.mode !== 'fitSpline') throw new Error('move is for edit_construction of a spline. Give points.');
 	if (!Array.isArray(move) || !move.length) throw new Error('move is a list: [{ "point": 3, "to": [x, y, z] }].');
-	const { values, tangents } = now;
+	const { tangents } = now;
+	const values = joinEntries(now.values, now.expressions);
 	const inputs: ConstructionInput[] = [...now.inputs];
 	const moved = new Set<number>();
 	for (const [at, entry] of move.entries()) {
@@ -132,7 +147,7 @@ async function readSpline(input: Fields, refs: References, now?: ConstructionDef
 export const splineMaker: ConstructionMaker = {
 	summary: 'A smooth curve in space through points, for a path, or a curve of a surface: see surface_loft, patch, ruled, surface_revolution and surface_sweep. The answer gives where its points are, its length, and leastBendRadius: a pipe along it needs a diameter below twice that.',
 	fields: {
-		points: `From 2 to ${mostPoints} in order; each is ${pointForms}. A form with braces also takes "offset": [x, y, z], from that place along the axes of the part. `
+		points: `From 2 to ${mostPoints} in order; each is ${pointForms}. A form with braces also takes "offset": [x, y, z], from that place along the axes of the part. Each number of [x, y, z] can be an expression, such as ["-radius * sin(angle)", 0, "height"]. `
 			+ 'The points belong to the spline. Take { "construction": id } only for a point that other operations use too: the spline then follows it.',
 		move: 'With edit_construction, instead of all other fields: [{ "point": 3, "to": a place as in points }] gives these points other places, and leaves the rest of the spline and its tangents as they are.',
 		closed: 'true joins the last point to the first. Do not repeat the first point.',

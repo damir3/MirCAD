@@ -81,6 +81,7 @@ A route in space needs no sketch. Make a spline with `add_construction` and mode
 - Set `tangents` where the cable leaves a part: a `face` makes it stand square there. Leave the other points to the spline.
 - The answer gives where the points are, the length and `leastBendRadius`. The outside diameter must stay below twice that radius. If it does not, spread the points or make the end handles shorter.
 - To reroute, use `edit_construction` with `"move": [{"point": 2, "to": [50, 30, 4]}]`. The other points and the tangents stay, and the pipe follows.
+- In place of a number, a coordinate takes an expression: `["-radius * cos(turn)", 0, "rise / 2"]`. The spline, and what is made with it, then follow the parameters. It works for construction points and planes too.
 - The points belong to the spline. Make a construction point only for a place that other operations need too, and name it in `points` as `{"construction": id}`.
 - `check` compares bodies, so it does not tell when turns of one coil run into each other. Space their points by more than the diameter, and look at the result.
 

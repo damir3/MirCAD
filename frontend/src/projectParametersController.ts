@@ -3,13 +3,14 @@ import { controlExpression, resolvePartFeature } from './featureParameters';
 import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type ProjectParameter } from './parameters';
 import type { Region, SketchState } from './sketchProtocol';
 import { resolveSectionValues } from './section';
-import { resolvedRegions } from './project';
+import { constructionExpressionError, constructionExpressions, currentConstruction, renamedConstruction } from './construction';
+import { featurePointInputs, resolvedRegions } from './project';
 import { followsSheetRule } from './sheetRule';
 import { dependentSketches, needsProjection } from './sketchReferences';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'checkpoint' | 'confirmDialog' | 'currentSketch' | 'documents' | 'history' | 'modelBuild' | 'nextRequest'
+	| 'checkpoint' | 'confirmDialog' | 'construction' | 'currentSketch' | 'documents' | 'history' | 'modelBuild' | 'nextRequest'
 	| 'profiles' | 'show' | 'sketchEditor' | 'sketchFeatureIndex' | 'sketchSession' | 'treeContextMenu'
 	| 'updateDraftProjection' | 'updateInspector'
 >;
@@ -103,6 +104,21 @@ export class ProjectParametersController {
 				section.angle2 = resolved.angle2;
 			}
 		}
+		const { construction } = this.workspace.documents.project;
+		const moved = new Set<number>();
+		for (const [index, item] of construction.entries()) {
+			if (!constructionExpressions(item).length) continue;
+			const [next] = currentConstruction([renamedConstruction(item, renames)], values);
+			const key = (entry: typeof item, parameters: ReadonlyMap<string, number>) => {
+				const { inputs, values: numbers } = currentConstruction([entry], parameters)[0];
+				return JSON.stringify([constructionExpressionError(entry, parameters), numbers, inputs.map(input => ({ ...input, expressions: undefined }))]);
+			};
+			if (key(item, this.workspace.documents.parameterValues) !== key(next, values)) moved.add(item.id);
+			construction[index] = next;
+		}
+		if (moved.size && this.workspace.documents.project.features.some(feature => !feature.suppressed
+			&& featurePointInputs(this.workspace.documents.project, feature).some(input => input.kind === 'construction' && moved.has(input.id)))) needsRebuild = true;
+		this.workspace.construction.changeParameters(renames, values);
 		if (renames.size) {
 			for (const field of Array.from(document.querySelectorAll<HTMLInputElement>('form input[data-numeric-step]'))) {
 				const expression = controlExpression(field);

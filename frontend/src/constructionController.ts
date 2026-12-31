@@ -2,7 +2,7 @@ import { setBlocked } from './blocked';
 import { roundCoord } from './modelInputs';
 import { button, input, element, segmented } from './dom';
 import { datumFrame, faceIndices } from './modelInputs';
-import { constructionDependents, constructionDraftPick, constructionModes, isAxisPath, pathExtent, pathInputs, planeFromNormal, planeNormal, resolveConstruction, surfacePoint,
+import { constructionDependents, constructionDraftPick, constructionExpressionError, constructionModes, currentConstruction, currentDefinition, fromOrigin, isAxisPath, isFreePoint, isOrigin, pathExtent, pathInputs, planeFromNormal, planeNormal, renamedConstruction, resolveConstruction, surfacePoint,
 	type ConstructionDefinition, type ConstructionGeometry, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode, type ConstructionPreview, type ModeField, type OwnPoint, type SplineTangent } from './construction';
 import { constructionModeIcons, mircadIcons } from './icons';
 import type { FaceKey, Point3 } from './modelProtocol';
@@ -17,11 +17,12 @@ import type { HistoryDirection } from './projectHistory';
 import { leastBendRadius } from './splineCurve';
 import { nextConstructionName, SplineEdit, type BoundTangent } from './splineDraft';
 import { deriveTimelineOrder, isCircular } from './timelineModel';
+import { entryOf, someExpressions } from './valueExpressions';
 import type { ConstructionSelection, ConstructionViewportInput, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
+	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'featureValueControls' | 'fieldNumber' | 'finishInlineRename'
 	| 'boundaryFill' | 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'liveSweepPath' | 'number' | 'profileSelection' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
@@ -51,6 +52,9 @@ export class ConstructionController {
 	private readonly splinePoints = element('spline-points');
 	private readonly splinePointList = element<HTMLOListElement>('spline-point-list');
 	private readonly splinePointMode = segmented<'edit' | 'add'>('spline-add-points');
+	/** The coordinates of the selected point, or how far it is from what it stands on. */
+	private readonly pointPlace = element('spline-point-place');
+	private readonly pointFields = (['x', 'y', 'z'] as const).map(axis => input(`spline-point-${axis}`));
 	private readonly tangentKind = segmented<'auto' | 'bound' | 'free'>('spline-tangent-kind');
 	private readonly tangentTarget = button('spline-tangent-target');
 	private readonly tangentAlign = segmented<FaceTangent['align']>('spline-tangent-align');
@@ -81,12 +85,35 @@ export class ConstructionController {
 			edit.adding = this.splinePointMode.value === 'add';
 			this.refreshConstruction();
 		};
+		this.bindPointFields();
 		this.bindTangentControls();
 		button('construction-cancel').onclick = this.cancelConstruction.bind(this);
 	}
 
 	constructionEntry(id: number | undefined): ConstructionItem | undefined {
 		return this.workspace.documents.project.construction.find(item => item.id === id);
+	}
+
+	/** The construction of the part, with the numbers that the parameters give now. */
+	private currentItems(): ConstructionItem[] {
+		return currentConstruction(this.workspace.documents.project.construction, this.workspace.documents.parameterValues);
+	}
+
+	/** Has the open item follow parameters that were changed or renamed. */
+	changeParameters(renames: ReadonlyMap<string, string>, values: ReadonlyMap<string, number>): void {
+		const draft = this.constructionDraft;
+		if (!draft) return;
+		draft.spline?.changeParameters(renames, values);
+		const { inputs, values: numbers, expressions } = currentDefinition(renamedConstruction(draft, renames), values);
+		Object.assign(draft, { inputs, values: numbers, ...someExpressions(expressions) });
+	}
+
+	/** What is typed for a number that can follow parameters. Text without a result stays as an expression, so that the item is not drawn. */
+	private typed(field: HTMLInputElement, now: number): { value: number; expression: string | null } {
+		const entry = entryOf(field.value);
+		if (typeof entry === 'number' && Number.isFinite(entry)) return { value: entry, expression: null };
+		const value = this.workspace.fieldNumber(field);
+		return { value: Number.isFinite(value) ? value : now, expression: field.value.trim() };
 	}
 
 	private constructionFace(key: FaceKey) {
@@ -102,6 +129,7 @@ export class ConstructionController {
 		);
 		const edit = this.workspace.tool === 'construct' ? this.constructionDraft?.spline : undefined;
 		return resolveConstruction(edit?.applied(activeConstruction) ?? activeConstruction, {
+			parameters: this.workspace.documents.parameterValues,
 			point: ref => this.workspace.view?.resolveSnapPoint(ref),
 			mesh: id => this.workspace.documents.project.references?.find(entry => entry.id === id),
 			datum: axis => datumFrame({ axis, offset: 0 }),
@@ -214,7 +242,7 @@ export class ConstructionController {
 		if (edit.picking) return 'Select an edge, a sketch curve, or a flat, cylindrical, conical or toroidal face for the tangent.';
 		if (!edit.adding) {
 			if (edit.selected === undefined) return 'Click a point to move it or to set its tangent, or click the spline to insert a point.';
-			if (edit.pointValues(edit.selected, this.workspace.documents.project.construction)) return 'Drag the arrows to move the point, or the ends of its handle to set the tangent.';
+			if (edit.pointValues(edit.selected, this.currentItems())) return 'Drag the arrows to move the point or type its place, or the ends of its handle to set the tangent.';
 			return `“${this.splineNames(edit)[edit.selected]}” stands on other geometry: to move it, edit the point itself. Drag the ends of its handle to set the tangent.`;
 		}
 		switch (inputs.length) {
@@ -279,12 +307,53 @@ export class ConstructionController {
 			lost: 'A construction point',
 		}[shared]);
 		toggle.onclick = () => {
-			const { construction } = this.workspace.documents.project;
+			const construction = this.currentItems();
 			if (shared === 'no') edit.extractPoint(index, construction);
 			else edit.embedPoint(index, construction, point => this.constructionResolver().resolvePoint(point)?.point.toArray());
 			this.refreshConstruction();
 		};
 		return toggle;
+	}
+
+	/** Moves the selected point from the panel. */
+	private bindPointFields(): void {
+		for (const [axis, field] of this.pointFields.entries()) {
+			field.oninput = () => {
+				const edit = this.constructionDraft?.spline;
+				const items = this.currentItems();
+				const values = edit?.pointValues(edit.selected, items);
+				if (!edit || edit.selected === undefined || !values) return;
+				const { value, expression } = this.typed(field, values[axis]);
+				const before = edit.pointExpressions(edit.selected, items);
+				const [x, y, z] = values.map((number, index) => index === axis ? value : number);
+				edit.movePoint(edit.selected, [x, y, z], items, false, values.map((_, index) => index === axis ? expression : before?.[index] ?? null));
+				this.refreshConstruction();
+			};
+		}
+		// These keys end the typing of one number, not the work on the spline. The next Enter is for OK.
+		this.pointPlace.addEventListener('keydown', event => {
+			if (event.target instanceof HTMLInputElement && (event.key === 'Enter' || event.key === 'Escape')) event.preventDefault();
+		});
+		// It comes after the blur, where a field takes back what has no result.
+		this.pointPlace.addEventListener('focusout', () => this.constructionDraft?.spline?.finish());
+	}
+
+	/** Shows where the selected point is, unless that is not for the spline to say. */
+	private syncPointFields(edit: SplineEdit | undefined): void {
+		const items = this.currentItems();
+		const values = edit && !edit.picking ? edit.pointValues(edit.selected, items) : undefined;
+		this.pointPlace.hidden = !values;
+		if (!edit || !values) return;
+		const point = this.constructionDraft!.inputs[edit.selected!];
+		const place = point.kind === 'construction' ? edit.applied(items).find(({ id }) => id === point.id)?.inputs[0] : point;
+		const suffix = place && (point.kind === 'construction' ? isOrigin(place) : isFreePoint(place)) ? '' : ' offset';
+		const expressions = edit.pointExpressions(edit.selected, items);
+		for (const [axis, field] of this.pointFields.entries()) {
+			this.pointPlace.querySelector(`label[for="${field.id}"]`)!.textContent = `${'XYZ'[axis]}${suffix}`;
+			const entry = expressions?.[axis] ?? values[axis];
+			// What is being typed stays as it is written.
+			if (entry !== (typeof entry === 'number' ? entryOf(field.value) : field.value.trim())) field.value = String(entry);
+		}
 	}
 
 	/** Changes the tangent of the selected point from the panel. */
@@ -532,7 +601,7 @@ export class ConstructionController {
 					: undefined;
 		const path = new Set(this.pickedPath().map(({ id }) => id));
 		const edit = draft?.spline;
-		const { construction } = this.workspace.documents.project;
+		const construction = this.currentItems();
 		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? (edit?.applied(construction) ?? construction).flatMap(item => {
 			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)
 				|| this.workspace.timeline.isItemRolledBackByMarker(item.id)) return [];
@@ -559,12 +628,15 @@ export class ConstructionController {
 			const caption = this.constructionCaption(draft);
 			this.syncConstructionFields(draft);
 			this.syncSplinePanel(draft, result?.geometry, resolver);
+			this.syncPointFields(draft.spline);
 			this.syncTangentPanel(draft.spline, result?.handles);
+			// Fields that are hidden are not refreshed.
+			this.constructionValues.hidden = spec.kind === 'point' && !draft.inputs.length;
+			this.workspace.featureValueControls.refresh();
 			const refs = element('construction-inputs');
 			refs.textContent = caption || 'Select';
 			refs.title = caption;
 			refs.classList.toggle('empty', !caption);
-			this.constructionValues.hidden = spec.kind === 'point' && !draft.inputs.length;
 			this.constructionClear.hidden = !draft.inputs.length;
 			const error = element('construction-error');
 			const waiting = draft.mode === 'planeAlongPath' && draft.values[0] === pathExtent.toObject && !pathInputs(draft.inputs).reference;
@@ -579,7 +651,7 @@ export class ConstructionController {
 				twoPlanes: 'Select intersecting planes.',
 				twoPoints: 'Select two distinct points.',
 			};
-			const problem = draft.spline ? this.splineProblem(draft, resolver) : errors[draft.mode] ?? 'Check the reference and parameter values.';
+			const problem = constructionExpressionError(draft, this.workspace.documents.parameterValues) ?? (draft.spline ? this.splineProblem(draft, resolver) : errors[draft.mode] ?? 'Check the reference and parameter values.');
 			error.textContent = problem;
 			setBlocked(this.constructionApply, result ? undefined : error.hidden ? hint : problem);
 		}
@@ -696,12 +768,17 @@ export class ConstructionController {
 		if (draft.spline) {
 			const { selected } = draft.spline;
 			if (selected === undefined) return;
-			const [x, y, z] = translation;
-			draft.spline.movePoint(selected, [roundCoord(x), roundCoord(y), roundCoord(z)], this.workspace.documents.project.construction, done);
+			const items = this.currentItems();
+			const now = draft.spline.pointValues(selected, items);
+			const [x, y, z] = translation.map((value, axis) => this.dragged(value, now?.[axis]));
+			draft.spline.movePoint(selected, [x, y, z], items, done);
 			this.refreshConstruction();
 			return;
 		}
-		const setValue = (index: number, amount: number) => this.setConstructionValue(draft, index, roundCoord(amount));
+		const setValue = (index: number, amount: number) => {
+			const value = this.dragged(amount, draft.values[index]);
+			if (value !== draft.values[index]) this.setConstructionValue(draft, index, value);
+		};
 		switch (draft.mode) {
 			case 'spacePoint':
 				translation.forEach((value, index) => setValue(index, value));
@@ -730,8 +807,21 @@ export class ConstructionController {
 		this.refreshConstruction();
 	}
 
+	/** Where a drag takes a value. One that it leaves alone keeps all its digits, and its expression. */
+	private dragged(value: number, now: number | undefined): number {
+		return now !== undefined && Math.abs(value - now) < 1e-6 ? now : roundCoord(value);
+	}
+
+	private setExpression(draft: ConstructionDefinition, index: number, expression: string | null): void {
+		const expressions = draft.values.map((_, at) => at === index ? expression : draft.expressions?.[at] ?? null);
+		delete draft.expressions;
+		Object.assign(draft, someExpressions(expressions));
+	}
+
+	/** Gives a value a number, in place of an expression too. */
 	private setConstructionValue(draft: ConstructionDefinition, index: number, value: number): void {
 		draft.values[index] = value;
+		this.setExpression(draft, index, null);
 		element<HTMLInputElement | HTMLSelectElement>(`construction-value-${index}`).value = String(value);
 	}
 
@@ -745,7 +835,7 @@ export class ConstructionController {
 	private setPathExtent(draft: ConstructionDefinition, extent: number): void {
 		const path = this.constructionResolver().evaluate(draft)?.path;
 		draft.inputs = pathInputs(draft.inputs).curves;
-		draft.values.forEach((value, index) => { if (!Number.isFinite(value)) this.setConstructionValue(draft, index, 0); });
+		draft.values.forEach((value, index) => { this.setConstructionValue(draft, index, Number.isFinite(value) ? value : 0); });
 		this.setConstructionValue(draft, 0, extent);
 		if (extent === pathExtent.toObject) this.setConstructionValue(draft, 3, 0);
 		else if (path && extent === pathExtent.absolute) this.setConstructionValue(draft, 2, roundCoord(path.distance));
@@ -893,7 +983,7 @@ export class ConstructionController {
 			if (this.pointModeExplicit && draft.mode === 'vertexPoint' && free) return;
 			let anchor: ConstructionInput;
 			if (picked.kind === 'planePoint') {
-				anchor = { kind: 'position', point: [picked.point[0], picked.point[1], 0], normal: [0, 0, 1], plane: { kind: 'datum', axis: 'XY' } };
+				anchor = { kind: 'position', point: [0, 0, 0], normal: [0, 0, 1] };
 			} else if (picked.kind === 'surfacePoint') {
 				anchor = picked.reference;
 			} else if (picked.kind === 'perpendicularBase' || picked.kind === 'pathCurve' || picked.kind === 'pathPoint') {
@@ -906,8 +996,10 @@ export class ConstructionController {
 			const changed = draft.mode !== mode || (mode === 'vertexPoint' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(anchor));
 			draft.mode = mode;
 			draft.inputs = [anchor];
-			if (changed) draft.values = constructionModes[mode].fields.map(field => field.value);
+			if (changed) this.resetValues(draft);
 			if (changed || firstPick) this.resetConstructionControls();
+			// A point on nothing has its coordinates as its values.
+			if (picked.kind === 'planePoint') for (const axis of [0, 1]) this.setConstructionValue(draft, axis, roundCoord(picked.point[axis]));
 			this.refreshConstruction();
 			return;
 		}
@@ -944,8 +1036,7 @@ export class ConstructionController {
 		if (draft.mode === 'perpendicularPlane' && draft.inputs.length && JSON.stringify(draft.inputs[0]) === JSON.stringify(picked)) return;
 		const { count } = constructionModes[draft.mode];
 		if (draft.mode === 'offsetPlane' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(picked)) {
-			draft.values[0] = 0;
-			element<HTMLInputElement>('construction-value-0').value = '0';
+			this.setConstructionValue(draft, 0, 0);
 		}
 		// The angle was measured from the reference before.
 		if (draft.mode === 'tangentPlane' && draft.inputs.length && JSON.stringify(draft.inputs[1]) !== JSON.stringify(picked)) {
@@ -955,6 +1046,11 @@ export class ConstructionController {
 		else if (count === 1 || draft.inputs.length === count) draft.inputs = [picked];
 		else draft.inputs.push(picked);
 		this.refreshConstruction();
+	}
+
+	private resetValues(draft: ConstructionDefinition): void {
+		draft.values = constructionModes[draft.mode].fields.map(field => field.value);
+		delete draft.expressions;
 	}
 
 	/** Shows the values that apply, and offers only the extents the path allows. */
@@ -967,6 +1063,10 @@ export class ConstructionController {
 				// A hidden field that is not a number must not hold back the form.
 				input(`construction-value-${index}`).disabled = row.hidden;
 			}
+		}
+		if (draft.mode === 'spacePoint') {
+			const own = isOrigin(draft.inputs[0]);
+			for (const [axis, row] of Array.from(this.constructionValues.children).entries()) row.querySelector('label')!.textContent = own ? 'XYZ'[axis] : fields[axis].label;
 		}
 		if (draft.mode === 'planeAlongPath') {
 			element<HTMLSelectElement>('construction-value-0').options[pathExtent.proportional].disabled = isAxisPath(draft.inputs[0]);
@@ -1007,9 +1107,10 @@ export class ConstructionController {
 		this.tangentChainRow.hidden = draft.mode !== 'planeAlongPath';
 		const fields: readonly ModeField[] = spec.fields;
 		this.constructionValues.replaceChildren(...fields.map((parameter, index) => {
-			const row = document.createElement('label');
+			const row = document.createElement('div');
 			row.className = 'inspector-param-row';
-			const label = document.createElement('span');
+			const label = document.createElement('label');
+			label.htmlFor = `construction-value-${index}`;
 			label.className = 'inspector-param-label';
 			label.textContent = parameter.label;
 			if (parameter.options && parameter.buttons) {
@@ -1069,13 +1170,15 @@ export class ConstructionController {
 			field.type = 'number';
 			field.step = 'any';
 			field.required = true;
-			field.value = String(draft.values[index]);
+			field.value = draft.expressions?.[index] ?? String(draft.values[index]);
 			field.oninput = () => {
-				draft.values[index] = field.valueAsNumber;
+				const { value, expression } = this.typed(field, draft.values[index]);
+				draft.values[index] = value;
+				this.setExpression(draft, index, expression);
 				this.refreshConstruction();
 			};
 			field.onchange = () => {
-				if (draft.mode !== 'planeAlongPath' || index !== 1 || !Number.isFinite(draft.values[1])) return;
+				if (draft.mode !== 'planeAlongPath' || index !== 1 || draft.expressions?.[1]) return;
 				if (!this.constructionResolver().evaluate(draft)?.path?.curve?.closed) return;
 				this.setPathProportion(draft, draft.values[1], true);
 				this.refreshConstruction();
@@ -1086,6 +1189,7 @@ export class ConstructionController {
 			row.append(label, group);
 			return row;
 		}));
+		for (const field of Array.from(this.constructionValues.querySelectorAll<HTMLInputElement>('input'))) this.workspace.featureValueControls.add(field);
 	}
 
 	switchConstructionMode(mode: ConstructionMode, focus = false): void {
@@ -1097,7 +1201,7 @@ export class ConstructionController {
 		if (draft.mode !== mode) {
 			draft.mode = mode;
 			draft.inputs = [];
-			draft.values = constructionModes[mode].fields.map(field => field.value);
+			this.resetValues(draft);
 		}
 		this.resetConstructionControls();
 		if (focus) this.constructionModeButtons.querySelector<HTMLButtonElement>(`[data-mode="${mode}"]`)?.focus();
@@ -1117,7 +1221,7 @@ export class ConstructionController {
 		this.workspace.profileRequestSeq++;
 		const mode = entry?.mode ?? this.constructionModeIds.find(id => constructionModes[id].kind === kind)!;
 		this.pointModeExplicit = false;
-		this.constructionDraft = entry ? structuredClone(entry)
+		this.constructionDraft = entry ? fromOrigin(currentDefinition(structuredClone(entry), this.workspace.documents.parameterValues))
 			: { mode, inputs: [], values: constructionModes[mode].fields.map(field => field.value) };
 		if (kind === 'curve') this.constructionDraft.spline = new SplineEdit(this.constructionDraft, !entry);
 		this.splineRows = '';
@@ -1147,7 +1251,7 @@ export class ConstructionController {
 		const moved = draft.spline ? this.placeSplinePoints(draft, draft.spline, previous?.id) : [];
 		const id = previous?.id ?? this.workspace.newId();
 		const { inputs, tangents } = draft;
-		const entry: ConstructionItem = { mode: draft.mode, inputs, values: draft.values, ...tangents && { tangents: inputs.map((_, i) => tangents[i] ?? null) },
+		const entry: ConstructionItem = { mode: draft.mode, inputs, values: draft.values, ...someExpressions(draft.expressions), ...tangents && { tangents: inputs.map((_, i) => tangents[i] ?? null) },
 			id, name: previous?.name ?? nextConstructionName(this.constructionKinds[kind], project.construction) };
 		if (previous) project.construction[project.construction.indexOf(previous)] = entry;
 		else {

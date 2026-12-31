@@ -1,3 +1,4 @@
+import { currentConstruction } from '../construction';
 import { explodeStepName, jointDofs, jointName, linkedValues, linkName, occurrenceName, poseAngles, rigidGroupName, type Assembly, type Explode } from '../assembly';
 import { projectBodyName } from '../featureParameters';
 import { partBodyMaterials } from '../bodySources';
@@ -200,7 +201,7 @@ export function documentReport(source: DocumentSource, part: PartSource, geometr
 			...(include.has('parameters') && project.sheetRule ? { sheetRule: sheetRuleReport(project.sheetRule, values, project.materials) } : {}),
 			...(include.has('timeline') ? { timeline: timeline(part, source.featureName, geometry) } : {}),
 			...(geometry ? bodies(part, geometry) : {}),
-			...(include.has('construction') && project.construction.length ? { construction: project.construction.map(item => ({ ...brief(item) as object, ...splines.get(item.id) })) } : {}),
+			...(include.has('construction') && project.construction.length ? { construction: currentConstruction(project.construction, values).map(item => ({ ...brief(item) as object, ...splines.get(item.id) })) } : {}),
 			...(include.has('sections') && project.sections?.length ? { sections: brief(project.sections) } : {}),
 			...(references.length ? { references } : {}),
 			...(items.length ? { items: details(part, items) } : {}),

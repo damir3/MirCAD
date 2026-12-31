@@ -110,7 +110,7 @@ export interface WorkspaceBindings {
 	readonly featureExpressions: (feature: Feature) => Expressions | undefined;
 	readonly featureIndexById: (id: number | undefined) => number;
 	readonly featureName: (feature: Feature, index?: number) => string;
-	readonly featureValueControls: { number: (field: HTMLInputElement) => number; refresh(): void; };
+	readonly featureValueControls: { number: (field: HTMLInputElement) => number; add(field: HTMLInputElement): void; refresh(): void; };
 	readonly fieldNumber: (field: HTMLInputElement) => number;
 	readonly findBodyPickForFace: (key: FaceKey) => BodyPick | undefined;
 	/** Frame the selection, or everything. */
