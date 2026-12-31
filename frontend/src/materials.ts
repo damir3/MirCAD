@@ -98,6 +98,7 @@ export type MaterialPresetId =
 	| 'aluminum'
 	| 'steel'
 	| 'stainless-steel'
+	| 'black-oxide-steel'
 	| 'chrome'
 	| 'brass'
 	| 'copper'
@@ -311,6 +312,13 @@ export const MATERIAL_PRESETS: readonly MaterialPreset[] = [
 		label: 'Stainless Steel',
 		category: 'solid',
 		material: { color: '#c3c8cd', opacity: 1, metalness: 0.95, roughness: 0.22, specularIntensity: 1, ior: 1.5 },
+	},
+	{
+		id: 'black-oxide-steel',
+		density: 7.85,
+		label: 'Black Oxide Steel',
+		category: 'solid',
+		material: { color: '#2b2d31', opacity: 1, metalness: 0.85, roughness: 0.42, specularIntensity: 0.8, ior: 1.5 },
 	},
 	{
 		id: 'chrome',
