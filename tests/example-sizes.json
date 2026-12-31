@@ -388,6 +388,22 @@
 			}
 		}
 	},
+	"screwdriver.mircad": {
+		"1 Phillips screwdriver": {
+			"9": {
+				"volume": 11334.1713
+			},
+			"13": {
+				"volume": 40703.7041
+			},
+			"27": {
+				"volume": 4325.97308
+			},
+			"31": {
+				"volume": 324.364342
+			}
+		}
+	},
 	"sheet-metal-box.mircad": {
 		"1 Enclosure": {
 			"2": {

@@ -42,7 +42,14 @@ UPDATE_EXAMPLE_SIZES=1 npm test
 | `patched-panel` | One hole three times, patched to touch, to be tangent and to keep the curvature. |
 | `propeller` | A ship propeller driven by parameters: six 3D splines, whose points are formulas, carry the surfaces of a blade without a single sketch. They are stitched into a solid, filleted at the hub and repeated around it. |
 | `ribbon-lamp` | Surface Loft connects two 3D splines directly to form the brass shade. One sketch defines both folds at the end of the strip. A mirror repeats the wing and foot on the other side. |
+| `screwdriver` | A parametric Phillips screwdriver with a two-component handle, built through the MirCAD skill and MCP. A loft along four 3D spline rails shapes the grip. Six panels of the red core show through the black overmold, and a loft along a sketch rail cuts the flutes of the tip. |
 | `usb-cable` | A cable coiled along a spline in space between two plugs, which parameters place. |
 | `vase` | A revolved surface and a flat patch, stitched and thickened into a solid. |
 
 `half-cap.step` is not an example: a test imports it.
+
+The screwdriver opens at 230 mm overall length: a 105 mm handle with a hexagonal collar, and
+125 mm of Ø6 steel, the last 17 mm of which are the black tip. It has four solids that touch and
+do not overlap: core, overmold, shaft and tip. All its Parameters have descriptions; `gripLength`
+and `totalLength` are derived. The grip loft has a reference length, and a scale feature after it
+sets the real one. The flutes of the tip keep their length when `tipLength` changes.
