@@ -2,22 +2,22 @@
 	"engine.mircad": {
 		"1 Block": {
 			"1": {
-				"volume": 628541.169
+				"volume": 627634.721
 			}
 		},
 		"2 Crankshaft": {
 			"1": {
-				"volume": 132897.073
+				"volume": 132500.185
 			}
 		},
 		"3 Connecting rod": {
 			"1": {
-				"volume": 8262.16842
+				"volume": 8041.76098
 			}
 		},
 		"4 Piston": {
 			"1": {
-				"volume": 14558.1575
+				"volume": 14508.9392
 			}
 		}
 	},
@@ -156,34 +156,34 @@
 	"four-bar.mircad": {
 		"1 Base": {
 			"1": {
-				"volume": 499514.159
+				"volume": 495803.686
 			}
 		},
 		"2 Crank": {
 			"1": {
-				"volume": 3659.11498
+				"volume": 3543.51026
 			}
 		},
 		"3 Coupler": {
 			"1": {
-				"volume": 9318.58401
+				"volume": 9042.9793
 			}
 		},
 		"4 Rocker": {
 			"1": {
-				"volume": 6539.11498
+				"volume": 6343.51026
 			}
 		}
 	},
 	"gear-train.mircad": {
 		"1 Base": {
 			"1": {
-				"volume": 234194.35
+				"volume": 233305.836
 			}
 		},
 		"2 Drive gear": {
 			"1": {
-				"volume": 11568.5408
+				"volume": 11561.734
 			}
 		},
 		"3 Idler gear": {
@@ -205,17 +205,17 @@
 	"gearbox.mircad": {
 		"1 Plate": {
 			"1": {
-				"volume": 167550.498
+				"volume": 166883.401
 			}
 		},
 		"2 Spacer": {
 			"1": {
-				"volume": 4065.97488
+				"volume": 4040.08592
 			}
 		},
 		"3 Bearing": {
 			"1": {
-				"volume": 2100.09971
+				"volume": 2056.81661
 			}
 		},
 		"4 Screw M5": {
@@ -300,7 +300,7 @@
 				"volume": 11953.4895
 			},
 			"18": {
-				"volume": 2225.4437
+				"volume": 2225.44372
 			}
 		}
 	},
@@ -359,27 +359,27 @@
 	"scissor-lift.mircad": {
 		"1 Base": {
 			"1": {
-				"volume": 352892.672
+				"volume": 352342.8
 			}
 		},
 		"2 Outer arm": {
 			"1": {
-				"volume": 50602.9512
+				"volume": 49706.609
 			}
 		},
 		"3 Inner arm": {
 			"1": {
-				"volume": 44911.3906
+				"volume": 43992.0101
 			}
 		},
 		"4 Platform": {
 			"1": {
-				"volume": 279598.988
+				"volume": 279205.988
 			}
 		},
 		"5 Base slider": {
 			"1": {
-				"volume": 42577.8406
+				"volume": 42481.1739
 			}
 		},
 		"6 Top slider": {
@@ -427,29 +427,29 @@
 	"slotted-lever.mircad": {
 		"1 Base": {
 			"1": {
-				"volume": 197375.893
+				"volume": 196769.43
 			}
 		},
 		"2 Crank": {
 			"1": {
-				"volume": 27296.5446
+				"volume": 26939.2408
 			}
 		},
 		"3 Slotted lever": {
 			"1": {
-				"volume": 14221.6892
+				"volume": 13713.5472
 			}
 		}
 	},
 	"stewart.mircad": {
 		"1 Base": {
 			"1": {
-				"volume": 787424.931
+				"volume": 780513.427
 			}
 		},
 		"2 Platform": {
 			"1": {
-				"volume": 377316.116
+				"volume": 374575.615
 			}
 		},
 		"3 Leg tube": {
@@ -529,22 +529,22 @@
 	"vise.mircad": {
 		"1 Vise body": {
 			"1": {
-				"volume": 277520.821
+				"volume": 276710.488
 			}
 		},
 		"2 Lead screw": {
 			"1": {
-				"volume": 15397.0978
+				"volume": 15319.6052
 			}
 		},
 		"3 Moving jaw": {
 			"1": {
-				"volume": 75099.016
+				"volume": 75170.4809
 			}
 		},
 		"4 Workpiece": {
 			"1": {
-				"volume": 46768.1421
+				"volume": 46335.0624
 			}
 		}
 	}

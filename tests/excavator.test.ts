@@ -295,7 +295,7 @@ test('the five yellow teeth belong to the bucket part without extra assembly joi
 	assert.equal(teeth.length, 5);
 	for (const [id] of teeth) {
 		const material = bucket.project.bodyMaterials![Number(id)];
-		assert.equal(materials?.find(entry => entry.id === material)?.color, '#efb731');
+		assert.equal(materials?.find(entry => entry.id === material)?.color, '#f9a800');
 	}
 	assert.equal(assembly.occurrences.filter(o => o.part === bucket.id).length, 1);
 	assert.ok(!parts.some(part => part.name === 'Bucket tooth'));
