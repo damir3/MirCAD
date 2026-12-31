@@ -45,6 +45,10 @@ const WINDING_MASK = 0x7f;
 
 const TEXTURE_BASE_COLORS: Record<BodyTextureId, string> = {
 	'oak-wood': '#b6895b',
+	'pine-wood': '#e7bc7c',
+	'maple-wood': '#efc991',
+	'walnut-wood': '#66442c',
+	'wenge-wood': '#422e22',
 	'plywood': '#cca87c',
 	'carbon-fiber': '#333840',
 	'granite': '#8d8f93',

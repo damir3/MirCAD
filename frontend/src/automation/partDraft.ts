@@ -750,7 +750,7 @@ function chooseMaterial(materials: DocumentMaterial[], choice: Exclude<MaterialC
 	const { base = 'matte-plastic', name, ...fields } = choice;
 	const builtIn = typeof base === 'string' ? preset(base) : undefined;
 	if (!builtIn) throw new Error(`base is a built-in material: ${MATERIAL_PRESETS.map(({ id }) => id).join(', ')}.`);
-	onlyFields(fields, ['color', 'density', 'opacity', 'metalness', 'roughness', 'specularIntensity', 'ior', 'texture', 'textureScale'], 'A new material, besides name and base,');
+	onlyFields(fields, ['color', 'density', 'opacity', 'metalness', 'roughness', 'specularIntensity', 'ior', 'texture', 'textureScale', 'textureAngle'], 'A new material, besides name and base,');
 	if (typeof name !== 'string' || !name.trim()) throw new Error('A new material needs a name.');
 	const [made] = readMaterials([{ ...builtIn.material, density: builtIn.density, ...fields, id: nextMaterialId(materials), name: uniqueMaterialName(materials, name.trim()) }]);
 	materials.push(made);

@@ -2,8 +2,8 @@ import { setBlocked } from './blocked';
 import { draggableDialog } from './dialogDrag';
 import { mircadIcons } from './icons';
 import {
-	ANODIZED_COLORS, BODY_TEXTURES, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE,
-	isBodyTextureId, MATERIAL_PRESETS, materialNameLimit, materialPresetById, MAX_IOR, MAX_TEXTURE_SCALE,
+	ANODIZED_COLORS, BODY_TEXTURES, clampIor, clampOpacity, clampTextureAngle, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_ANGLE, DEFAULT_TEXTURE_SCALE,
+	isBodyTextureId, MATERIAL_PRESETS, materialNameLimit, materialPresetById, MAX_IOR, MAX_TEXTURE_ANGLE, MAX_TEXTURE_SCALE,
 	MAX_DENSITY, MIN_BODY_OPACITY, MIN_IOR, MIN_TEXTURE_SCALE, nextMaterialId, normalizeDensity, normalizeHexColor, uniqueMaterialName,
 	POWDER_FINISHES, POWDER_STYLES, powderAppearance, powderStyle, type BodyMaterial, type DocumentMaterial,
 } from './materials';
@@ -88,6 +88,9 @@ export class MaterialsDialog {
 	private readonly scaleRow: HTMLElement;
 	private readonly scale: HTMLInputElement;
 	private readonly scaleValue: HTMLOutputElement;
+	private readonly angleRow: HTMLElement;
+	private readonly angle: HTMLInputElement;
+	private readonly angleValue: HTMLOutputElement;
 	private readonly color: HTMLInputElement;
 	private readonly colorValue: HTMLOutputElement;
 	private readonly ranges = new Map<RangeKey, { input: HTMLInputElement; output: HTMLOutputElement; spec: RangeSpec }>();
@@ -159,6 +162,13 @@ export class MaterialsDialog {
 									<output class="mircad-range-value"></output>
 								</span>
 							</label>
+							<label class="inspector-param-row" data-angle-row>
+								<span class="inspector-param-label">Angle</span>
+								<span class="mircad-range-control">
+									<input class="mircad-range" data-angle type="range" min="${-MAX_TEXTURE_ANGLE}" max="${MAX_TEXTURE_ANGLE}" step="1">
+									<output class="mircad-range-value"></output>
+								</span>
+							</label>
 							<label class="inspector-param-row">
 								<span class="inspector-param-label">Color</span>
 								<span class="mircad-color-control">
@@ -199,6 +209,9 @@ export class MaterialsDialog {
 		this.scaleRow = find('[data-scale-row]');
 		this.scale = find<HTMLInputElement>('[data-scale]');
 		this.scaleValue = this.scale.nextElementSibling as HTMLOutputElement;
+		this.angleRow = find('[data-angle-row]');
+		this.angle = find<HTMLInputElement>('[data-angle]');
+		this.angleValue = this.angle.nextElementSibling as HTMLOutputElement;
 		this.color = find<HTMLInputElement>('[data-color]');
 		this.colorValue = this.color.nextElementSibling as HTMLOutputElement;
 		this.usageText = find('[data-usage]');
@@ -276,17 +289,18 @@ export class MaterialsDialog {
 		this.texture.onchange = () => {
 			const material = this.current();
 			if (!material) return;
-			const { texture: _texture, textureScale: _scale, ...rest } = material;
+			const { texture: _texture, textureScale: _scale, textureAngle, ...rest } = material;
 			const texture = this.texture.value;
 			if (texture === powder.id) {
 				this.patch({ ...powderAppearance(POWDER_FINISHES[0], material.color), textureScale: material.textureScale ?? DEFAULT_TEXTURE_SCALE });
 				return;
 			}
 			this.replace(material, isBodyTextureId(texture)
-				? { ...rest, texture, textureScale: clampTextureScale(material.textureScale ?? DEFAULT_TEXTURE_SCALE) }
+				? { ...rest, texture, textureScale: clampTextureScale(material.textureScale ?? DEFAULT_TEXTURE_SCALE), ...(textureAngle ? { textureAngle } : {}) }
 				: rest);
 		};
 		this.scale.oninput = () => this.patch({ textureScale: clampTextureScale(this.scale.valueAsNumber) });
+		this.angle.oninput = () => this.patch({ textureAngle: clampTextureAngle(this.angle.valueAsNumber) });
 		this.color.oninput = () => {
 			const color = normalizeHexColor(this.color.value);
 			if (color) this.patch({ color });
@@ -464,6 +478,10 @@ export class MaterialsDialog {
 		const scale = material.textureScale ?? DEFAULT_TEXTURE_SCALE;
 		this.scale.value = String(scale);
 		this.scaleValue.textContent = formatScale(scale);
+		this.angleRow.hidden = !material.texture;
+		const angle = material.textureAngle ?? DEFAULT_TEXTURE_ANGLE;
+		this.angle.value = String(angle);
+		this.angleValue.textContent = `${angle}°`;
 		this.color.value = material.color;
 		this.colorValue.textContent = material.color;
 		for (const { input, output, spec } of this.ranges.values()) {

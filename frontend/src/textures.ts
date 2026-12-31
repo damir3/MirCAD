@@ -1,10 +1,26 @@
-import { DataTexture, MeshPhysicalMaterial, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
-import { bodyTextureInfo, DEFAULT_TEXTURE_SCALE, type BodyMaterial, type BodyTextureId } from './materials';
+import { DataTexture, MathUtils, Matrix2, MeshPhysicalMaterial, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
+import { bodyTextureInfo, DEFAULT_TEXTURE_ANGLE, DEFAULT_TEXTURE_SCALE, type BodyMaterial, type BodyTextureId } from './materials';
 import { VIEWPORT_STYLES } from './styles';
 
 import oakWoodDiffUrl from './assets/textures/oak_wood_diff.webp?url';
 import oakWoodRoughUrl from './assets/textures/oak_wood_rough.webp?url';
 import oakWoodNormalUrl from './assets/textures/oak_wood_nor_gl.webp?url';
+
+import pineWoodDiffUrl from './assets/textures/pine_wood_diff.webp?url';
+import pineWoodRoughUrl from './assets/textures/pine_wood_rough.webp?url';
+import pineWoodNormalUrl from './assets/textures/pine_wood_nor_gl.webp?url';
+
+import mapleWoodDiffUrl from './assets/textures/maple_wood_diff.webp?url';
+import mapleWoodRoughUrl from './assets/textures/maple_wood_rough.webp?url';
+import mapleWoodNormalUrl from './assets/textures/maple_wood_nor_gl.webp?url';
+
+import walnutWoodDiffUrl from './assets/textures/walnut_wood_diff.webp?url';
+import walnutWoodRoughUrl from './assets/textures/walnut_wood_rough.webp?url';
+import walnutWoodNormalUrl from './assets/textures/walnut_wood_nor_gl.webp?url';
+
+import wengeWoodDiffUrl from './assets/textures/wenge_wood_diff.webp?url';
+import wengeWoodRoughUrl from './assets/textures/wenge_wood_rough.webp?url';
+import wengeWoodNormalUrl from './assets/textures/wenge_wood_nor_gl.webp?url';
 
 import plywoodDiffUrl from './assets/textures/plywood_diff.webp?url';
 import plywoodRoughUrl from './assets/textures/plywood_rough.webp?url';
@@ -68,6 +84,10 @@ const fineGrainMaps = { diff: powderPaintedIronDiffUrl, rough: powderPaintedIron
 
 const TEXTURE_URLS: Record<BodyTextureId, TextureUrls> = {
 	'oak-wood': { diff: oakWoodDiffUrl, rough: oakWoodRoughUrl, normal: oakWoodNormalUrl },
+	'pine-wood': { diff: pineWoodDiffUrl, rough: pineWoodRoughUrl, normal: pineWoodNormalUrl },
+	'maple-wood': { diff: mapleWoodDiffUrl, rough: mapleWoodRoughUrl, normal: mapleWoodNormalUrl },
+	'walnut-wood': { diff: walnutWoodDiffUrl, rough: walnutWoodRoughUrl, normal: walnutWoodNormalUrl },
+	'wenge-wood': { diff: wengeWoodDiffUrl, rough: wengeWoodRoughUrl, normal: wengeWoodNormalUrl },
 	'plywood': { diff: plywoodDiffUrl, rough: plywoodRoughUrl, normal: plywoodNormalUrl },
 	'carbon-fiber': { diff: carbonFiberDiffUrl, rough: carbonFiberRoughUrl, normal: carbonFiberNormalUrl },
 	'granite': { diff: graniteDiffUrl, rough: graniteRoughUrl, normal: graniteNormalUrl },
@@ -97,6 +117,8 @@ export interface TriplanarUniforms {
 	uTriDiffMap: { value: Texture };
 	uTriRoughMap: { value: Texture };
 	uTriNormalMap: { value: Texture };
+	/** From millimeters on a side to texture coordinates, without the scale. */
+	uTriRotation: { value: Matrix2 };
 	uTriScale: { value: number };
 	uTriNormalStrength: { value: number };
 	uPreserveChroma: { value: boolean };
@@ -174,12 +196,13 @@ export class TriplanarTextureManager {
 			uTriDiffMap: { value: this.fallbacks.diff },
 			uTriRoughMap: { value: this.fallbacks.rough },
 			uTriNormalMap: { value: this.fallbacks.normal },
+			uTriRotation: { value: new Matrix2() },
 			uTriScale: { value: 0.01 },
 			uTriNormalStrength: { value: 0.8 },
 			uPreserveChroma: { value: false },
 		};
 		const material = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial });
-		material.customProgramCacheKey = () => 'mircad-triplanar-v1';
+		material.customProgramCacheKey = () => 'mircad-triplanar-v2';
 		material.onBeforeCompile = shader => {
 			Object.assign(shader.uniforms, uniforms);
 			shader.vertexShader = shader.vertexShader
@@ -206,6 +229,7 @@ uniform mat3 normalMatrix;
 uniform sampler2D uTriDiffMap;
 uniform sampler2D uTriRoughMap;
 uniform sampler2D uTriNormalMap;
+uniform mat2 uTriRotation;
 uniform float uTriScale;
 uniform float uTriNormalStrength;
 uniform bool uPreserveChroma;
@@ -221,9 +245,9 @@ vec4 sampleTriplanar( sampler2D tex, vec3 pos, vec3 n, vec3 w, float scale ) {
 	float sx = n.x >= 0.0 ? 1.0 : -1.0;
 	float sy = n.y >= 0.0 ? 1.0 : -1.0;
 	float sz = n.z >= 0.0 ? 1.0 : -1.0;
-	vec2 uvX = vec2( sx * pos.y, pos.z ) * scale;
-	vec2 uvY = vec2( -sy * pos.x, pos.z ) * scale;
-	vec2 uvZ = vec2( sz * pos.x, pos.y ) * scale;
+	vec2 uvX = uTriRotation * vec2( sx * pos.y, pos.z ) * scale;
+	vec2 uvY = uTriRotation * vec2( -sy * pos.x, pos.z ) * scale;
+	vec2 uvZ = uTriRotation * vec2( sz * pos.x, pos.y ) * scale;
 	return texture2D( tex, uvX ) * w.x
 		+ texture2D( tex, uvY ) * w.y
 		+ texture2D( tex, uvZ ) * w.z;
@@ -261,15 +285,16 @@ roughnessFactor *= sampleTriplanar( uTriRoughMap, vTriPos, triN, triW, uTriScale
 	float sx = triN.x >= 0.0 ? 1.0 : -1.0;
 	float sy = triN.y >= 0.0 ? 1.0 : -1.0;
 	float sz = triN.z >= 0.0 ? 1.0 : -1.0;
-	vec2 uvX = vec2( sx * vTriPos.y, vTriPos.z ) * uTriScale;
-	vec2 uvY = vec2( -sy * vTriPos.x, vTriPos.z ) * uTriScale;
-	vec2 uvZ = vec2( sz * vTriPos.x, vTriPos.y ) * uTriScale;
+	vec2 uvX = uTriRotation * vec2( sx * vTriPos.y, vTriPos.z ) * uTriScale;
+	vec2 uvY = uTriRotation * vec2( -sy * vTriPos.x, vTriPos.z ) * uTriScale;
+	vec2 uvZ = uTriRotation * vec2( sz * vTriPos.x, vTriPos.y ) * uTriScale;
 	vec3 tX = texture2D( uTriNormalMap, uvX ).xyz * 2.0 - 1.0;
 	vec3 tY = texture2D( uTriNormalMap, uvY ).xyz * 2.0 - 1.0;
 	vec3 tZ = texture2D( uTriNormalMap, uvZ ).xyz * 2.0 - 1.0;
-	tX.xy *= uTriNormalStrength;
-	tY.xy *= uTriNormalStrength;
-	tZ.xy *= uTriNormalStrength;
+	// A vector times the matrix turns the other way: from the texture back to the side.
+	tX.xy = tX.xy * uTriRotation * uTriNormalStrength;
+	tY.xy = tY.xy * uTriRotation * uTriNormalStrength;
+	tZ.xy = tZ.xy * uTriRotation * uTriNormalStrength;
 	vec3 nX = vec3( tX.z * triN.x, tX.x * sx + triN.y, tX.y + triN.z );
 	vec3 nY = vec3( -tY.x * sy + triN.x, tY.z * triN.y, tY.y + triN.z );
 	vec3 nZ = vec3( tZ.x * sz + triN.x, tZ.y + triN.y, tZ.z * triN.z );
@@ -292,6 +317,10 @@ roughnessFactor *= sampleTriplanar( uTriRoughMap, vTriPos, triN, triW, uTriScale
 		uniforms.uTriDiffMap.value = set.diff;
 		uniforms.uTriRoughMap.value = set.rough;
 		uniforms.uTriNormalMap.value = set.normal;
+		const angle = MathUtils.degToRad(spec.textureAngle ?? DEFAULT_TEXTURE_ANGLE);
+		const cos = Math.cos(angle);
+		const sin = Math.sin(angle);
+		uniforms.uTriRotation.value.set(cos, sin, -sin, cos);
 		uniforms.uTriScale.value = 1 / (info.defaultTileMm * scale);
 		uniforms.uTriNormalStrength.value = info.normalStrength;
 		uniforms.uPreserveChroma.value = spec.texture === 'anodized-aluminum' || 'texture' in info;

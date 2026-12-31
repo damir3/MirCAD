@@ -3,6 +3,10 @@ import { resolveColor, VIEWPORT_STYLES } from './styles';
 
 type StandardTextureId =
 	| 'oak-wood'
+	| 'pine-wood'
+	| 'maple-wood'
+	| 'walnut-wood'
+	| 'wenge-wood'
 	| 'plywood'
 	| 'carbon-fiber'
 	| 'granite'
@@ -84,6 +88,8 @@ export interface BodyMaterial {
 	ior?: number;
 	texture?: BodyTextureId;
 	textureScale?: number;
+	/** How far the texture is turned on each side, in degrees counterclockwise as seen from outside. */
+	textureAngle?: number;
 }
 
 export type MaterialPresetId =
@@ -126,6 +132,8 @@ export const DEFAULT_IOR = VIEWPORT_STYLES.solidMaterial.ior;
 export const MIN_TEXTURE_SCALE = 0.2;
 export const MAX_TEXTURE_SCALE = 5;
 export const DEFAULT_TEXTURE_SCALE = 1;
+export const MAX_TEXTURE_ANGLE = 180;
+export const DEFAULT_TEXTURE_ANGLE = 0;
 
 const COPPER_COLOR = '#c87551';
 
@@ -171,6 +179,34 @@ export const BODY_TEXTURES: readonly BodyTextureInfo[] = [
 		defaultTileMm: 120,
 		normalStrength: 0.75,
 		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'oak-wood', textureScale: 1 },
+	},
+	{
+		id: 'pine-wood',
+		label: 'Pine Wood',
+		defaultTileMm: 160,
+		normalStrength: 0.65,
+		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'pine-wood', textureScale: 1 },
+	},
+	{
+		id: 'maple-wood',
+		label: 'Maple Wood',
+		defaultTileMm: 160,
+		normalStrength: 0.6,
+		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'maple-wood', textureScale: 1 },
+	},
+	{
+		id: 'walnut-wood',
+		label: 'Walnut Wood',
+		defaultTileMm: 160,
+		normalStrength: 0.75,
+		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'walnut-wood', textureScale: 1 },
+	},
+	{
+		id: 'wenge-wood',
+		label: 'Wenge Wood',
+		defaultTileMm: 160,
+		normalStrength: 0.75,
+		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'wenge-wood', textureScale: 1 },
 	},
 	{
 		id: 'plywood',
@@ -231,7 +267,8 @@ export function bodyTextureInfo(id: BodyTextureId): BodyTextureInfo | PowderFini
 
 /** What the textured library materials weigh, in g/cm³. */
 const TEXTURE_DENSITIES: Record<StandardTextureId, number> = {
-	'oak-wood': 0.75, plywood: 0.6, 'carbon-fiber': 1.6, granite: 2.7, concrete: 2.4, 'diamond-plate': 7.85, leather: 0.86,
+	'oak-wood': 0.75, 'pine-wood': 0.52, 'maple-wood': 0.7, 'walnut-wood': 0.64, 'wenge-wood': 0.87,
+	plywood: 0.6, 'carbon-fiber': 1.6, granite: 2.7, concrete: 2.4, 'diamond-plate': 7.85, leather: 0.86,
 	'brushed-steel': 7.85,
 	'brushed-aluminum': 2.7,
 	'anodized-aluminum': 2.7,
@@ -353,6 +390,10 @@ export function clampTextureScale(value: number): number {
 	return roundPercent(Math.min(MAX_TEXTURE_SCALE, Math.max(MIN_TEXTURE_SCALE, value)));
 }
 
+export function clampTextureAngle(value: number): number {
+	return roundPercent(Math.min(MAX_TEXTURE_ANGLE, Math.max(-MAX_TEXTURE_ANGLE, value)));
+}
+
 export function defaultBodyMaterial(theme: Theme): BodyMaterial {
 	return {
 		color: resolveColor(VIEWPORT_STYLES.body.surface.color, theme).toLowerCase(),
@@ -368,6 +409,7 @@ export function normalizeBodyMaterial(material: BodyMaterial): BodyMaterial {
 	const color = normalizeHexColor(material.color);
 	if (!color) throw new Error('Invalid body material color.');
 	const texture = material.texture && isBodyTextureId(material.texture) ? material.texture : undefined;
+	const textureAngle = clampTextureAngle(material.textureAngle ?? DEFAULT_TEXTURE_ANGLE);
 	return {
 		color,
 		opacity: clampOpacity(material.opacity),
@@ -375,7 +417,7 @@ export function normalizeBodyMaterial(material: BodyMaterial): BodyMaterial {
 		roughness: clampUnit(material.roughness),
 		specularIntensity: clampUnit(material.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY),
 		ior: clampIor(material.ior ?? DEFAULT_IOR),
-		...(texture ? { texture, textureScale: clampTextureScale(material.textureScale ?? DEFAULT_TEXTURE_SCALE) } : {}),
+		...(texture ? { texture, textureScale: clampTextureScale(material.textureScale ?? DEFAULT_TEXTURE_SCALE), ...(textureAngle ? { textureAngle } : {}) } : {}),
 	};
 }
 
@@ -385,15 +427,16 @@ export function sameBodyMaterial(a: BodyMaterial | undefined, b: BodyMaterial | 
 	const aTexture = a.texture;
 	const bTexture = b.texture;
 	if (aTexture !== bTexture) return false;
-	const scaleSame = !aTexture
-		|| Math.abs((a.textureScale ?? DEFAULT_TEXTURE_SCALE) - (b.textureScale ?? DEFAULT_TEXTURE_SCALE)) < 1e-4;
+	const placementSame = !aTexture
+		|| (Math.abs((a.textureScale ?? DEFAULT_TEXTURE_SCALE) - (b.textureScale ?? DEFAULT_TEXTURE_SCALE)) < 1e-4
+			&& Math.abs((a.textureAngle ?? DEFAULT_TEXTURE_ANGLE) - (b.textureAngle ?? DEFAULT_TEXTURE_ANGLE)) < 1e-4);
 	return a.color.toLowerCase() === b.color.toLowerCase()
 		&& Math.abs(a.opacity - b.opacity) < 1e-4
 		&& Math.abs(a.metalness - b.metalness) < 1e-4
 		&& Math.abs(a.roughness - b.roughness) < 1e-4
 		&& Math.abs((a.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY) - (b.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY)) < 1e-4
 		&& Math.abs((a.ior ?? DEFAULT_IOR) - (b.ior ?? DEFAULT_IOR)) < 1e-4
-		&& scaleSame;
+		&& placementSame;
 }
 
 export function materialPresetById(id: string): MaterialPreset | undefined {
@@ -407,7 +450,7 @@ export function readBodyMaterial(value: unknown): BodyMaterial {
 	const data = value as Record<string, unknown>;
 	const color = typeof data.color === 'string' ? normalizeHexColor(data.color) : undefined;
 	if (!color) throw new Error('Invalid body material color.');
-	const { opacity, metalness, roughness, specularIntensity, ior, texture, textureScale } = data;
+	const { opacity, metalness, roughness, specularIntensity, ior, texture, textureScale, textureAngle } = data;
 	if (typeof opacity !== 'number' || !Number.isFinite(opacity) || opacity < MIN_BODY_OPACITY || opacity > 1
 		|| typeof metalness !== 'number' || !Number.isFinite(metalness) || metalness < 0 || metalness > 1
 		|| typeof roughness !== 'number' || !Number.isFinite(roughness) || roughness < 0 || roughness > 1) {
@@ -429,6 +472,10 @@ export function readBodyMaterial(value: unknown): BodyMaterial {
 			|| textureScale < MIN_TEXTURE_SCALE || textureScale > MAX_TEXTURE_SCALE)) {
 		throw new Error('Invalid body material texture scale.');
 	}
+	if (textureAngle !== undefined
+		&& (typeof textureAngle !== 'number' || !Number.isFinite(textureAngle) || Math.abs(textureAngle) > MAX_TEXTURE_ANGLE)) {
+		throw new Error('Invalid body material texture angle.');
+	}
 	return {
 		color,
 		opacity,
@@ -436,7 +483,7 @@ export function readBodyMaterial(value: unknown): BodyMaterial {
 		roughness,
 		...(specularIntensity !== undefined ? { specularIntensity } : {}),
 		...(ior !== undefined ? { ior } : {}),
-		...(texture ? { texture, textureScale: textureScale ?? DEFAULT_TEXTURE_SCALE } : {}),
+		...(texture ? { texture, textureScale: textureScale ?? DEFAULT_TEXTURE_SCALE, ...(textureAngle ? { textureAngle } : {}) } : {}),
 	};
 }
 
