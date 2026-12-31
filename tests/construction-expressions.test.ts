@@ -6,6 +6,7 @@ import { renameDocumentParameters } from '../frontend/src/documentInsert';
 import { datumFrame } from '../frontend/src/modelInputs';
 import type { Point3 } from '../frontend/src/modelProtocol';
 import { SplineEdit } from '../frontend/src/splineDraft';
+import { parameterGraph, sketchParameterResults } from '../frontend/src/parameters';
 import { sumOf } from '../frontend/src/valueExpressions';
 import { near, setup } from './automationBench';
 
@@ -150,4 +151,36 @@ test('a plane follows a parameter', async () => {
 	assert.deepEqual(context.documents.project.construction[0].values, [-12]);
 	await context.edit([{ op: 'set_parameter', name: 'h', expression: 20 }] as PartOperation[]);
 	assert.deepEqual(context.documents.project.construction[0].values, [-20]);
+});
+
+test('coordinates of a sketch follow expressions through zero and to the other side', async () => {
+	const context = setup();
+	const { documents } = context;
+	const edit = async (...operations: unknown[]) => await context.edit(operations as PartOperation[]) as unknown as { bodies: Record<'added' | 'changed', { bounds: { min: number[]; max: number[] } }[]> };
+	const bounds = ({ bodies }: Awaited<ReturnType<typeof edit>>) => (bodies.added ?? bodies.changed)[0].bounds;
+	// The first corner is on the origin now, and moves away from it. The last one starts below zero.
+	const made = await edit(
+		{ op: 'set_parameter', name: 'a', expression: 0 },
+		{ op: 'add_sketch', as: 's', geometry: [{ polyline: { points: [['a', 'a'], ['a + 20', 'a'], ['a + 20', 'a + 10'], ['a', 'a + 10']], closed: true } }, { circle: { center: ['a - 30', '-a'], radius: 5 } }] },
+		{ op: 'add_feature', kind: 'extrusion', profile: { sketch: '$s', at: [1, 1] }, depth: 4 },
+	);
+	const at = ({ min, max }: ReturnType<typeof bounds>, a: number) => {
+		for (const [value, expected] of [[min[0], a], [min[1], a], [max[0], a + 20], [max[1], a + 10]]) near(value, expected, 1e-3);
+	};
+	at(bounds(made), 0);
+	for (const a of [-50, 7, -10, 0]) {
+		const next = bounds(await edit({ op: 'set_parameter', name: 'a', expression: a }));
+		at(next, a);
+	}
+	const [{ snapshot }] = documents.project.sketches;
+	assert.ok(sketchParameterResults(snapshot, parameterGraph([{ name: 'a', expression: '-50' }]).values).every(result => typeof result === 'number'));
+});
+
+test('a size of a sketch stays positive', async () => {
+	const context = setup();
+	const edit = (...operations: unknown[]) => context.edit(operations as PartOperation[]);
+	await edit({ op: 'set_parameter', name: 'a', expression: 10 }, { op: 'add_sketch', geometry: [{ circle: { center: [0, 0], radius: 'a' } }] });
+	const [{ snapshot }] = context.documents.project.sketches;
+	assert.match(String(sketchParameterResults(snapshot, new Map([['a', -1]]))[0]), /must be positive/);
+	await assert.rejects(edit({ op: 'add_sketch', geometry: [{ circle: { center: [0, 0], radius: 'a - 10' } }] }), /more than zero/);
 });

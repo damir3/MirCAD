@@ -124,7 +124,7 @@ export function renameExpression(expression: string, renames: ReadonlyMap<string
 	return expression.replace(/\b[A-Za-z_][A-Za-z_0-9]*\b/g, name => renames.get(name) ?? name);
 }
 
-export function mapSketchExpressions(snapshot: unknown, transform: (expression: string, field: string) => string): unknown {
+export function mapSketchExpressions(snapshot: unknown, transform: (expression: string, field: string, constraint: Record<string, unknown>) => string): unknown {
 	const source = record(snapshot);
 	if (!source || !Array.isArray(source.constraints)) return snapshot;
 	let changed = false;
@@ -135,7 +135,7 @@ export function mapSketchExpressions(snapshot: unknown, transform: (expression: 
 		for (const key of SKETCH_EXPRESSION_FIELDS) {
 			const expression = constraint[key];
 			if (typeof expression !== 'string' || !expression.trim()) continue;
-			const result = transform(expression, key);
+			const result = transform(expression, key, constraint);
 			if (result !== expression) {
 				if (next === constraint) next = { ...constraint };
 				next[key] = result;
@@ -147,12 +147,17 @@ export function mapSketchExpressions(snapshot: unknown, transform: (expression: 
 	return changed ? { ...source, constraints } : snapshot;
 }
 
+/** Whether a dimension is a coordinate of a point, which can be zero or on the other side of its axis. */
+function isCoordinate({ type, side, orientation, circleIds }: Record<string, unknown>): boolean {
+	return type === 'distance' && side !== undefined && orientation !== undefined && orientation !== 'aligned' && !circleIds;
+}
+
 export function sketchParameterResults(snapshot: unknown, values: ReadonlyMap<string, number>): (number | string)[] {
 	const results: (number | string)[] = [];
-	mapSketchExpressions(snapshot, (expression, field) => {
+	mapSketchExpressions(snapshot, (expression, field, constraint) => {
 		try {
 			const value = numericValue(expression, values);
-			if (field === 'expression' && !(value > 0)) throw new Error('A driving dimension must be positive.');
+			if (field === 'expression' && !(value > 0) && !isCoordinate(constraint)) throw new Error('A driving dimension must be positive.');
 			if (field === 'totalAngleExpression' && Math.abs(value) <= 1e-3) throw new Error('The pattern angle is too small.');
 			results.push(value);
 		} catch (error) {

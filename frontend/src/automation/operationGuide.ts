@@ -29,7 +29,7 @@ const sketchGuide = {
 		ellipse: '{ "center", "radii": [a, b], "angle" }',
 		spline: '{ "points": [ … ], "closed": false }, through its points',
 	},
-	sizes: 'Text in place of a number of a size or a coordinate makes a dimension: "80" or "40 * 2" holds it, and "bore" follows the parameter: { "circle": { "center": [0, 0], "diameter": "bore" } }. Plain numbers only place things.',
+	sizes: 'Text in place of a number of a size or a coordinate makes a dimension: "80" or "40 * 2" holds it, and "bore" follows the parameter: { "circle": { "center": [0, 0], "diameter": "bore" } }. A coordinate that follows parameters may be zero or negative, and change its sign with them: ["-radius * cos(turn)", "rise"]; a size is always positive. Plain numbers only place things.',
 	names: 'A curve by its "as", its ends as name.start and name.end, the center of a circle or an arc as name.center; origin, and the axes x and y; or an ID from get_document or the answer of an edit. Names last for one edit: a later one takes the IDs.',
 	constraints: {
 		'with an expression': 'distance (a line, two points, a point and a line, parallel lines), horizontal_distance and vertical_distance (a line, two points, or one point from the origin), radius, diameter, angle (two lines)',

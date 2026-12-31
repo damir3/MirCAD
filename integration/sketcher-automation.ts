@@ -1,6 +1,7 @@
 import { projectionGeometry, solveLinkedSketch } from './mircad-projection';
 import type { GeoCurve } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
+import { allowsDimensionValue } from './model/dimensionValue';
 import type { SketchDocument } from './model/sketch';
 import type { IConstraint } from './solver/types';
 import type {
@@ -27,6 +28,7 @@ const corners = ['bottomLeft', 'bottomRight', 'topRight', 'topLeft'] as const;
 
 const empty = (): SketchSnapshot => ({ points: [], lines: [], circles: [], arcs: [], ellipses: [], ellipticalArcs: [], splines: [], constraints: [], idCounter: 0 });
 const isFields = (value: unknown): value is Fields => value !== null && typeof value === 'object' && !Array.isArray(value);
+const atOrigin = ({ x, y }: Point2) => Math.abs(x) <= near && Math.abs(y) <= near;
 const degrees = (value: number) => value * Math.PI / 180;
 
 /** Draws a sketch from an agent's commands. Every error says which of them is wrong. */
@@ -47,7 +49,7 @@ class SketchBuilder {
 			else if (sketch.getPrimitive(id)) this.names.set(name, this.find(id));
 		}
 		for (const point of sketch.points.values()) {
-			if (!sketch.isSplineHandlePoint(point.id)) this.placed.set(this.place(point), point.id);
+			if (!sketch.isSplineHandlePoint(point.id)) this.placed.set(this.place(point, this.follows(point.id)), point.id);
 		}
 	}
 
@@ -111,8 +113,14 @@ class SketchBuilder {
 		if (status === 'OVER_CONSTRAINED' || status === 'MAX_ITERATIONS') throw new Error('The constraints of the sketch contradict each other.');
 	}
 
-	private place({ x, y }: Point2): string {
-		return `${Math.round(x / near)},${Math.round(y / near)}`;
+	/** The place of a point, as a key. One that only expressions bring to the origin now is not the one that is held there. */
+	private place({ x, y }: Point2, moves = false): string {
+		return `${Math.round(x / near)},${Math.round(y / near)}${moves && atOrigin({ x, y }) ? ',moves' : ''}`;
+	}
+
+	/** Whether an expression holds the point at a distance from an axis. */
+	private follows(id: string): boolean {
+		return (['x', 'y'] as const).some(axis => Boolean(this.sketch.getPointToAxisConstraint(id, axis)?.expression));
 	}
 
 	private amount(value: unknown, what: string): Amount {
@@ -205,27 +213,29 @@ class SketchBuilder {
 		}
 		if (!Array.isArray(value) || value.length !== 2) throw new Error(`${what} is [x, y], or the name of a point.`);
 		const [x, y] = [this.amount(value[0], `${what}, x`), this.amount(value[1], `${what}, y`)];
-		const id = this.pointAt(x.value, y.value);
-		this.followAxis(id, 'horizontal', x, what);
-		this.followAxis(id, 'vertical', y, what);
+		const id = this.pointAt(x.value, y.value, Boolean(x.follows || y.follows));
+		this.followAxis(id, 'horizontal', x);
+		this.followAxis(id, 'vertical', y);
 		return id;
 	}
 
-	private followAxis(id: string, orientation: 'horizontal' | 'vertical', { value, expression, follows }: Amount, what: string): void {
+	private followAxis(id: string, orientation: 'horizontal' | 'vertical', { value, expression, follows }: Amount): void {
 		if (expression === undefined || !follows && Math.abs(value) <= near) return;
-		if (Math.abs(value) <= near) throw new Error(`${what}: "${expression}" is zero now, and a dimension cannot be. Write 0, or move the origin.`);
-		const dimension = this.sketch.addOriginDistanceConstraint(id, Math.abs(value), orientation);
-		if (dimension) this.write(dimension, value < 0 ? `-(${expression})` : expression);
+		// A dimension that is there already may have the point on the other side of its axis now.
+		const held = this.sketch.getDistanceConstraint('origin', id, orientation);
+		const side = held?.side ?? (value < 0 ? -1 : 1);
+		const dimension = held ?? this.sketch.addOriginDistanceConstraint(id, Math.abs(value), orientation);
+		if (dimension) this.write(dimension, side < 0 ? `-(${expression})` : expression);
 	}
 
-	private pointAt(x: number, y: number): string {
+	private pointAt(x: number, y: number, moves = false): string {
 		const { sketch } = this;
-		const key = this.place({ x, y });
+		const key = this.place({ x, y }, moves);
 		const existing = this.placed.get(key);
 		if (existing !== undefined && sketch.points.has(existing)) return existing;
 		const { id } = sketch.addPoint({ x, y });
 		this.placed.set(key, id);
-		if (Math.abs(x) <= near && Math.abs(y) <= near) sketch.addOriginCoincidentConstraint(id);
+		if (atOrigin({ x, y }) && !moves) sketch.addOriginCoincidentConstraint(id);
 		return id;
 	}
 
@@ -455,10 +465,16 @@ class SketchBuilder {
 		if (!constraint) throw new Error(`There is no constraint ${String(ref)} in the sketch.`);
 		if (!constraint.isDimensional) throw new Error(`${constraint.id} (${constraint.type}) has no value.`);
 		if (constraint.isReference) throw new Error(`${constraint.id} only measures: other constraints set it.`);
-		const { value } = this.size(expression, 'expression');
+		const { value } = this.dimensionValue(constraint, expression);
 		const { rejected } = this.attempt(() => sketch.updateDimensionalConstraint(constraint.id, expression as SketchValue) ? constraint : null);
 		const kept = sketch.constraints.get(constraint.id);
 		if (rejected || !kept || kept.isReference || Math.abs((this.measure(kept) ?? value) - value) > near) throw new Error(`${constraint.id} cannot be ${String(expression)}: the other constraints do not allow it.`);
+	}
+
+	/** What a dimension is to be. Parameters may take a coordinate to zero, or across its axis. */
+	private dimensionValue(constraint: IConstraint, expression: unknown): Amount {
+		const amount = this.amount(expression, 'expression');
+		return amount.follows && allowsDimensionValue(constraint, amount.value, amount.expression) ? amount : this.size(expression, 'expression');
 	}
 
 	/** What a dimension reads. One that shows a diameter keeps the radius. */
