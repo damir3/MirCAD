@@ -38,7 +38,7 @@ const source = join(dirname(solidcore.manifest_path), '../..');
 for (const file of ['LICENSE', 'NOTICE', 'ATTRIBUTION.md']) include('SolidCore ' + file, join(source, file));
 for (const pkg of packages.filter(pkg => pkg.source?.startsWith('registry+'))) {
 	const folder = dirname(pkg.manifest_path);
-	const licenses = ['LICENSE-MIT', 'LICENSE-UNICODE', 'LICENSE'].filter(file => existsSync(join(folder, file)));
+	const licenses = ['LICENSE-MIT', 'LICENSE-UNICODE', 'LICENSE', 'LICENSE.txt'].filter(file => existsSync(join(folder, file)));
 	if (!licenses.length) throw new Error('Missing license for ' + pkg.name);
 	for (const file of licenses) include(pkg.name + ' ' + pkg.version, join(folder, file));
 }

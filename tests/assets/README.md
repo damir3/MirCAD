@@ -40,7 +40,7 @@ UPDATE_EXAMPLE_SIZES=1 npm test
 | --- | --- |
 | `mouse` | Walls, a crown and the ground plane that enclose a solid. |
 | `patched-panel` | One hole three times, patched to touch, to be tangent and to keep the curvature. |
-| `propeller` | A ship propeller driven by parameters: one blade lofted through eight sections, filleted at the hub and repeated around it. |
+| `propeller` | A ship propeller driven by parameters: six 3D splines, whose points are formulas, carry the surfaces of a blade without a single sketch. They are stitched into a solid, filleted at the hub and repeated around it. |
 | `ribbon-lamp` | Surface Loft connects two 3D splines directly to form the brass shade. One sketch defines both folds at the end of the strip. A mirror repeats the wing and foot on the other side. |
 | `usb-cable` | A cable coiled along a spline in space between two plugs, which parameters place. |
 | `vase` | A revolved surface and a flat patch, stitched and thickened into a solid. |
