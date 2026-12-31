@@ -160,7 +160,7 @@ export class ParametersDialog {
 			const error = graph?.errors.get(name);
 			row.value.textContent = error ? 'Error' : value === undefined ? '—' : String(value);
 			row.value.classList.toggle('param-val-error', Boolean(error));
-			row.value.title = error ?? '';
+			row.value.title = error ?? row.value.textContent;
 		}
 	}
 }
