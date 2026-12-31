@@ -27,6 +27,7 @@ import type { DatumAxis, DisplayBody, FaceAxis, Point3 } from './modelProtocol';
 import { createOverlapLayer, type Overlap } from './overlapLayer';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
+import { attachThreadNormals } from './threadNormals';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
 import type { ViewportOverlay } from './viewport';
 
@@ -117,6 +118,10 @@ interface BodyGeometry {
 	edges: BufferGeometry;
 	/** Set for a surface body. */
 	sheet?: Pick<DisplayBody, 'mesh' | 'openEdges'>;
+	/** Threads drawn as relief, in the part's coordinates. */
+	threads?: DisplayBody['threads'];
+	/** The body's own materials if it has threads: their shader holds where the threads are. */
+	threadMaterials: Map<string, MeshPhysicalMaterial>;
 }
 
 interface PartGeometry {
@@ -200,7 +205,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
 	/** The textured ones' shader uniforms, set again when their textures load. */
-	const texturedMaterials = new Map<string, { uniforms: TriplanarUniforms; spec: BodyMaterial }>();
+	const texturedMaterials = new Map<MeshPhysicalMaterial, { uniforms: TriplanarUniforms; spec: BodyMaterial }>();
 	context.textures.onTextureLoaded(() => {
 		if (!texturedMaterials.size) return;
 		for (const { uniforms, spec } of texturedMaterials.values()) context.textures.applyUniforms(uniforms, spec);
@@ -217,6 +222,14 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		depthWrite: false, toneMapped: false,
 	});
 
+	function releaseMaterials(materials: Map<string, MeshPhysicalMaterial>): void {
+		for (const material of materials.values()) {
+			texturedMaterials.delete(material);
+			material.dispose();
+		}
+		materials.clear();
+	}
+
 	function syncThemeColors(): void {
 		sheetMaterials.setTheme(theme);
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
@@ -229,35 +242,40 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		selectedOutline.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.outlineColor, theme));
 		const trailColor = resolveColor(trailStyle.color, theme);
 		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
-		for (const material of customMaterials.values()) material.dispose();
-		customMaterials.clear();
-		texturedMaterials.clear();
+		releaseMaterials(customMaterials);
+		for (const { bodies } of geometries.values()) for (const body of bodies) releaseMaterials(body.threadMaterials);
 	}
 	syncThemeColors();
 
-	function surfaceMaterial(spec: BodyMaterial | undefined, highlight: Highlight): MeshPhysicalMaterial {
-		if (!spec) return defaultMaterials[highlight];
+	function surfaceMaterial(body: BodyGeometry, spec: BodyMaterial | undefined, highlight: Highlight): MeshPhysicalMaterial {
+		const threads = body.threads?.length ? body.threads : undefined;
+		if (!spec && !threads) return defaultMaterials[highlight];
+		const materials = threads ? body.threadMaterials : customMaterials;
 		const key = `${highlight}:${JSON.stringify(spec)}`;
-		let material = customMaterials.get(key);
+		let material = materials.get(key);
 		if (!material) {
-			if (spec.texture) {
+			if (spec?.texture) {
 				// Textures sit on the part, in its own coordinates, so they move with the component.
 				const textured = context.textures.createMaterial();
 				material = textured.material;
 				material.color.copy(baseMaterial.color);
 				context.textures.applyUniforms(textured.uniforms, spec);
-				texturedMaterials.set(key, { uniforms: textured.uniforms, spec });
+				texturedMaterials.set(material, { uniforms: textured.uniforms, spec });
 			} else {
 				material = baseMaterial.clone();
 			}
-			applySpec(material, spec);
+			if (spec) applySpec(material, spec);
 			if (highlight !== 'none') {
 				const selected = defaultMaterials.selected;
 				material.color.copy(selected.color);
 				material.emissive.copy(selected.emissive);
 				material.emissiveIntensity = selected.emissiveIntensity;
 			}
-			customMaterials.set(key, material);
+			if (threads) {
+				const box = body.surface.boundingBox;
+				attachThreadNormals(material)(threads, Math.max((box ? box.min.distanceTo(box.max) : 1) * 0.001, 0.001));
+			}
+			materials.set(key, material);
 		}
 		return material;
 	}
@@ -266,7 +284,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		let entry = geometries.get(build);
 		if (entry) return entry;
 		const bounds = new Box3();
-		const bodies = build.bodies.flatMap(({ id, kind, openEdges, mesh }): BodyGeometry[] => {
+		const bodies = build.bodies.flatMap(({ id, kind, openEdges, mesh, threads }): BodyGeometry[] => {
 			if (!mesh) return [];
 			const surface = new BufferGeometry();
 			surface.setAttribute('position', new BufferAttribute(mesh.positions, 3));
@@ -275,7 +293,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			surface.computeBoundingBox();
 			surface.computeBoundingSphere();
 			if (surface.boundingBox) bounds.union(surface.boundingBox);
-			return [{ id, surface, edges: new EdgesGeometry(surface, VIEWPORT_STYLES.body.edges.thresholdAngle), sheet: kind === 'surface' ? { mesh, openEdges } : undefined }];
+			return [{
+				id, surface, edges: new EdgesGeometry(surface, VIEWPORT_STYLES.body.edges.thresholdAngle),
+				sheet: kind === 'surface' ? { mesh, openEdges } : undefined, threads, threadMaterials: new Map(),
+			}];
 		});
 		entry = { bodies, bounds, used: true };
 		geometries.set(build, entry);
@@ -292,9 +313,9 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const highlight = highlightOf(id);
 		const materials = state.parts.get(object.part)?.materials;
 		object.surfaces.forEach((surface, index) => {
-			const { id: body, sheet } = object.geometry.bodies[index];
-			const base = surfaceMaterial(materials?.[body], highlight);
-			surface.material = sheet ? sheetMaterials.of(base) : base;
+			const body = object.geometry.bodies[index];
+			const base = surfaceMaterial(body, materials?.[body.id], highlight);
+			surface.material = body.sheet ? sheetMaterials.of(base) : base;
 		});
 		for (const edges of object.edges) {
 			edges.material = edgeMaterials[highlight];
@@ -359,6 +380,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			for (const body of entry.bodies) {
 				body.surface.dispose();
 				body.edges.dispose();
+				releaseMaterials(body.threadMaterials);
 			}
 			geometries.delete(build);
 		}
