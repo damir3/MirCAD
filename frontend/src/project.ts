@@ -174,6 +174,7 @@ export interface SurfaceLoftFeature {
 	name?: string;
 	suppressed?: boolean;
 	profiles: SweepPathRef[][];
+	rails?: SweepPathRef[];
 }
 
 /** Curves swept along a path into a surface. The parameters are those of Sweep. */
@@ -445,6 +446,8 @@ export interface LoftFeature {
 	name?: string;
 	suppressed?: boolean;
 	sources: ProfileSourceRef[];
+	/** Independent guide curves, each intersecting every profile. */
+	rails?: SweepPathRef[];
 	operation: RevolveOperation;
 	target: number | null;
 }
@@ -655,8 +658,8 @@ export function featureSketchIds(feature: ProfileFeature | CurveFeature | PipeFe
 	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
 	if (feature.kind === 'cell_grid' && feature.cellSource) ids.add(feature.cellSource.sketch);
-	if (feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern') {
-		for (const item of feature.path) {
+	if (feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern') {
+		for (const item of feature.kind === 'loft' ? feature.rails ?? [] : feature.path) {
 			if (item.kind === 'sketch') ids.add(item.sketch);
 		}
 	}
@@ -825,7 +828,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 							|| (feature.kind === 'union' && missing(feature.source))
 							|| (feature.kind === 'combine' && feature.tools.some(missing))
-							|| ((feature.kind === 'sweep' || feature.kind === 'pipe') && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
+							|| ((feature.kind === 'sweep' || feature.kind === 'pipe') && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)))
+							|| (feature.kind === 'loft' && (feature.rails ?? []).some(entry => entry.kind === 'edge' && missing(entry.body)));
 			const missingSketch = item.kind === 'sketch' && usesSketches && featureSketchIds(feature).has(item.id);
 			const missingSupport = removedFeatures.size > 0
 				&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
@@ -862,7 +866,7 @@ function surfaceCurveRefs(feature: CurveFeature): readonly SweepPathRef[] {
 	switch (feature.kind) {
 		case 'patch': return feature.boundary;
 		case 'ruled': return feature.edges;
-		case 'surface_loft': return feature.profiles.flat();
+		case 'surface_loft': return [...feature.profiles.flat(), ...feature.rails ?? []];
 		case 'surface_revolution': return feature.profile ?? [];
 		case 'surface_sweep': return [...feature.profile ?? [], ...feature.path];
 		default: return [];
@@ -953,6 +957,8 @@ export class FeatureChain {
 			case 'draft': return feature.neutralPlane.kind === 'face' ? [feature.target, feature.neutralPlane.body] : [feature.target];
 			case 'revolution': return [...(feature.target === null ? [] : [feature.target]),
 				...(feature.axis.kind === 'edge' ? [feature.axis.body] : [])];
+			case 'loft': return [...(feature.target === null ? [] : [feature.target]),
+				...(feature.rails ?? []).flatMap(rail => rail.kind === 'edge' ? [rail.body] : [])];
 			case 'pipe':
 			case 'sweep': return [...(feature.target === null ? [] : [feature.target]),
 				...feature.path.flatMap(path => path.kind === 'edge' ? [path.body] : [])];
@@ -1132,8 +1138,8 @@ export class FeatureChain {
 		if (feature.kind === 'revolution' && feature.axis.kind === 'edge' && !this.bodies.has(feature.axis.body)) {
 			return `Axis ${defaultBodyName(feature.axis.body)} is unavailable.`;
 		}
-		if (feature.kind === 'sweep' || feature.kind === 'pipe') {
-			const missingEdge = feature.path.find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
+		if (feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'pipe') {
+			const missingEdge = (feature.kind === 'loft' ? feature.rails ?? [] : feature.path).find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
 				entry.kind === 'edge' && !this.bodies.has(entry.body));
 			if (missingEdge) return `Path ${defaultBodyName(missingEdge.body)} is unavailable.`;
 		}
@@ -1317,8 +1323,8 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 			if (support) keys.push(support);
 		}
 	}
-	if (feature.kind === 'sweep' || feature.kind === 'pipe') {
-		for (const item of feature.path) {
+	if (feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'pipe') {
+		for (const item of feature.kind === 'loft' ? feature.rails ?? [] : feature.path) {
 			if (item.kind === 'edge') {
 				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
 			} else if (item.kind === 'sketch') {
@@ -1371,6 +1377,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 		return feature.tools.flatMap(tool => tool.kind === 'construction' ? [{ kind: 'construction' as const, id: tool.id }] : []);
 	}
 	if (feature.kind === 'cell_grid') return feature.anchorReference ? [feature.anchorReference] : [];
+	if (feature.kind === 'loft') return pathSplines(feature.rails ?? []);
 	if (isCurveFeature(feature)) return pathSplines(surfaceCurveRefs(feature));
 	if (followsPath(feature)) return pathSplines(feature.path);
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
@@ -1942,6 +1949,13 @@ export function readProjectData(value: unknown): ProjectFile {
 				throw new Error('Invalid construction spline dependency.');
 			}
 			return { kind: 'construction', id: spline };
+		}
+		function readLoftRails(entries: unknown): SweepPathRef[] {
+			if (entries === undefined) return [];
+			if (!Array.isArray(entries) || entries.length > 16) throw new Error('Choose at most 16 loft rails.');
+			const rails = entries.map(entry => readPathItem(entry, 'Loft rail'));
+			if (rails.some((rail, i) => rails.slice(0, i).some(other => samePathItem(rail, other)))) throw new Error('A loft rail is selected more than once.');
+			return rails;
 		}
 		function readPath(entries: unknown, label: string): SweepPathRef[] {
 			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
@@ -2850,7 +2864,8 @@ export function readProjectData(value: unknown): ProjectFile {
 				}) };
 			} else if (kind === 'surface_loft') {
 				if (!Array.isArray(feature.profiles) || feature.profiles.length < 2) throw new Error('Choose at least two profiles for Loft.');
-				made = { kind, ...common, profiles: feature.profiles.map(profile => readPath(profile, 'Loft')) };
+				const rails = readLoftRails(feature.rails);
+				made = { kind, ...common, profiles: feature.profiles.map(profile => readPath(profile, 'Loft')), ...(feature.rails === undefined ? {} : { rails }) };
 			} else {
 				const { mode, distance, angle = 0, alternate = false } = feature;
 				if ((mode !== 'normal' && mode !== 'tangent' && mode !== 'direction') || typeof distance !== 'number' || typeof angle !== 'number'
@@ -2978,6 +2993,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			};
 		}
 		if (kind === 'loft') {
+			const rails = readLoftRails(feature.rails);
 			if (!sources || sources.length < 2) throw new Error('Choose at least two profiles for Loft.');
 			const operation = feature.operation;
 			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
@@ -2989,7 +3005,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorBodies.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				suppressed, sources, operation, target,
+				suppressed, sources, ...(feature.rails === undefined ? {} : { rails }), operation, target,
 			};
 		}
 		if (kind === 'revolution') {

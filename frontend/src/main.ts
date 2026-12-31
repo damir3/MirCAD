@@ -929,7 +929,7 @@ try {
 		edgeTools.handleChamferChange.bind(edgeTools),
 		edgeTools.handleFilletChange.bind(edgeTools),
 		change => { if (!bends.handleGizmo(change)) flanges.handleGizmo(change); },
-		target => { if (!surfaceTools.pickCurve(target) && !bends.pickLine(target)) sweeping.pickSweepPath(target); },
+		target => { if (!lofting.pickRail(target) && !surfaceTools.pickCurve(target) && !bends.pickLine(target)) sweeping.pickSweepPath(target); },
 		pullToolController.handlePullChange.bind(pullToolController),
 		(target, mode) => {
 			if (modelTools.refuses(target.body, true)) return;

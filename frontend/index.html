@@ -1627,12 +1627,23 @@
                 <div class="inspector-param-row">
                   <span class="inspector-param-label">Profiles</span>
                   <span class="mircad-profile-picker">
-                    <span id="loft-profiles-status" class="mircad-profile-status empty">Select 2+</span>
+                    <button id="loft-profiles-status" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="true">Select 2+</button>
                     <button id="loft-clear-profiles" class="mircad-clear-btn" type="button"
                       title="Clear profiles" aria-label="Clear profiles" hidden>&times;</button>
                   </span>
                 </div>
                 <ol id="loft-profile-list" class="mircad-ordered-list" aria-label="Loft profiles" hidden></ol>
+              </div>
+              <div class="mircad-list-section">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Rails</span>
+                  <span class="mircad-profile-picker">
+                    <button id="loft-pick-rails" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-pressed="false" title="Select sketch curves, construction splines or body edges intersecting every profile">Select (optional)</button>
+                    <button id="loft-clear-rails" class="mircad-clear-btn" type="button" title="Clear rails" aria-label="Clear rails" hidden>&times;</button>
+                  </span>
+                </div>
+                <ol id="loft-rail-list" class="mircad-ordered-list" aria-label="Loft rails" hidden></ol>
               </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
@@ -2333,6 +2344,18 @@
                   </span>
                 </div>
                 <ol id="surface-loft-profile-list" class="mircad-ordered-list" aria-label="Loft profiles" hidden></ol>
+              </div>
+              <div class="mircad-list-section">
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="surface-loft-pick-rails">Rails</label>
+                  <span class="mircad-profile-picker">
+                    <button id="surface-loft-pick-rails" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-label="Select rails" aria-pressed="false">Select (optional)</button>
+                    <button id="surface-loft-clear-rails" class="mircad-clear-btn" type="button"
+                      title="Clear rails" aria-label="Clear rails" hidden>&times;</button>
+                  </span>
+                </div>
+                <ol id="surface-loft-rail-list" class="mircad-ordered-list" aria-label="Loft rails" hidden></ol>
               </div>
               <label class="inspector-param-row" for="surface-loft-chain">
                 <span class="inspector-param-label">Chain Selection</span>

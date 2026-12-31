@@ -157,7 +157,7 @@ export class WorkspaceRefreshController {
 		this.workspace.extrusion.updateExtrudeButton();
 		this.workspace.updateHistoryButtons();
 		const pickMode = this.viewportPickMode();
-		this.workspace.view?.setPathSplines(this.workspace.sweeping.pickingPath || this.workspace.surfaceTools.pickingPath);
+		this.workspace.view?.setPathSplines(this.workspace.lofting.pickingRail || this.workspace.sweeping.pickingPath || this.workspace.surfaceTools.pickingPath);
 		const sketchId = this.workspace.selectedSketch();
 		if (sketchId === undefined) {
 			this.workspace.selectedRegions = undefined;
@@ -284,6 +284,7 @@ export class WorkspaceRefreshController {
 			case 'surfaceSweep':
 			case 'ruled':
 			case 'patch': return this.workspace.surfaceTools.pickingAxis ? 'axis' : 'sweepPath';
+			case 'loft': return this.workspace.lofting.pickingRail ? 'sweepPath' : 'loft';
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
 			case 'mirror': {

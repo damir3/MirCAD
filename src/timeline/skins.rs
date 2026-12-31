@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 
 use solidcore_ops::Body;
+use solidcore_ops::sweep::railed::{RailLoft, SpaceRailSection, loft_rails_space};
 use solidcore_ops::sweep::{Affine, revolve};
 use solidcore_ops::sweep::{
     Curve as SweepCurve, Ends, LoftLeave, SweepFrame, loft_sheet_leaving, sweep_placed,
@@ -88,8 +89,25 @@ impl Part {
             .collect();
         let degree = (curves.len() - 1).min(3) as u32;
         // Spaced the way saved lofts were made; the other spacing changes their shape.
-        let (body, _) = loft_sheet_leaving(&curves, degree, [LoftLeave::default(); 2], true)
-            .map_err(at("Loft profiles"))?;
+        let body = if step.rails.is_empty() {
+            loft_sheet_leaving(&curves, degree, [LoftLeave::default(); 2], true)
+                .map_err(at("Loft profiles"))?
+                .0
+        } else {
+            let rails = self.loft_rails(&step.rails)?;
+            let sections: Vec<_> = curves
+                .into_iter()
+                .map(|curves| SpaceRailSection {
+                    plane: None,
+                    curves,
+                })
+                .collect();
+            let how = RailLoft {
+                cap: false,
+                ..RailLoft::new(0.01)
+            };
+            loft_rails_space(&sections, &rails, &how).map_err(at("Loft rails"))?
+        };
         if !is_surface(&body)? {
             return Err("These profiles close into a solid. Loft them in Model.".into());
         }

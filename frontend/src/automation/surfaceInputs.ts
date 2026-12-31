@@ -2,7 +2,7 @@ import { defaultStitchTolerance } from '../modelProtocol';
 import { operationFields, pick, solidOperation, type OperationInput } from './operationInput';
 import type { PartOperation } from './protocol';
 import { isFields, type Fields, type References } from './references';
-import { pathField, sweepFields } from './solidInputs';
+import { pathField, railsField, sweepFields } from './solidInputs';
 
 const curveFields = { sketch: 'The sketch with the curves. They need not close.', curves: 'Names or ids of curves that join end to end; all of its curves when left out.' };
 const sheetFields = { bodies: 'Ids of whole surfaces.', faces: `Or single faces: ${pick}.` };
@@ -86,7 +86,7 @@ export const surfaceInputs: Record<string, OperationInput> = {
 	},
 	surface_loft: {
 		summary: 'A surface through chains of curves, one after another.',
-		fields: { profiles: `A list in order, two or more; each is ${pathField}` },
+		fields: { profiles: `A list in order, two or more; each is ${pathField}`, rails: railsField },
 		needed: [['profiles']],
 		example: [
 			line('low', 'XY', [0, 0], [40, 0]),
@@ -96,11 +96,12 @@ export const surfaceInputs: Record<string, OperationInput> = {
 		base: () => ({ profiles: [] }),
 		translate: async (input, refs) => {
 			const { profiles } = input;
-			if (profiles === undefined) return input;
+			const rails = input.rails === undefined ? {} : { rails: Array.isArray(input.rails) && !input.rails.length ? [] : await refs.path(input.rails) };
+			if (profiles === undefined) return { ...input, ...rails };
 			if (!Array.isArray(profiles) || profiles.length < 2) throw new Error('profiles lists two or more chains of curves.');
 			const chains: unknown[] = [];
 			for (const profile of profiles) chains.push(await refs.path(profile));
-			return { ...input, profiles: chains };
+			return { ...input, ...rails, profiles: chains };
 		},
 	},
 	surface_sweep: {

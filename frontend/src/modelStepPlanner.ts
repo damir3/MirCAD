@@ -396,7 +396,7 @@ export async function prepareModelSteps(
 		}
 		// A path or surface takes its splines as they are on the model made so far, not as later operations leave them.
 		const splines = new Map<number, SplineGeometry>();
-		if ((followsPath(feature) || takesSplines(feature)) && points.length) {
+		if ((feature.kind === 'loft' || followsPath(feature) || takesSplines(feature)) && points.length) {
 			const inputs = points.filter(point => point.kind === 'construction');
 			try {
 				const resolver = await pointResolver(feature);
@@ -788,10 +788,43 @@ export async function prepareModelSteps(
 				incomplete = undefined;
 				continue;
 			}
+			const rails = [];
+			for (const ref of feature.rails ?? []) {
+				if (ref.kind === 'sketch' && !solvedSketches.has(ref.sketch)) {
+					const sketch = project.sketches.find(entry => entry.id === ref.sketch);
+					if (sketch && (needsProjection(sketch) || sketch.links.length)) {
+						try {
+							const placed = await projectSketch(sketch);
+							if (!context.isCurrent() || !placed) return;
+							solvedSketches.set(sketch.id, { state: placed.state, plane: placed.projection.frame });
+						} catch (error) {
+							if (!context.isCurrent()) return;
+							block(feature, error instanceof Error ? error.message : String(error));
+							continue features;
+						}
+					}
+				}
+				const { pathSteps } = resolveSweepPath(project.sketches, [ref], false,
+					sketch => !sketch.support || chain.solids.has(sketch.support.feature),
+					sketch => {
+						const solved = solvedSketches.get(sketch.id);
+						const state = solved?.state ?? context.sketchStates.get(sketch.id);
+						const plane = solved?.plane ?? staticPlane(sketch);
+						return state && plane ? { state, plane: 'axis' in plane ? datumFrame(plane) : plane, projection: applied.get(sketch.id)?.projection } : undefined;
+					}, id => splines.get(id));
+				if (pathSteps.length !== 1) {
+					const message = `Operation ${feature.id}: A loft rail is unavailable. Choose the rails again.`;
+					if (validateGeometry) { block(feature, message); continue features; }
+					incomplete = message;
+					break features;
+				}
+				rails.push(pathSteps[0]);
+			}
 			steps.push({
 				kind: 'loft',
 				id: feature.id,
 				profiles: loftProfiles,
+				...(rails.length ? { rails } : {}),
 				operation: feature.operation,
 				target: feature.target,
 			});

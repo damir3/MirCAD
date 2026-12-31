@@ -59,9 +59,11 @@ export function surfaceStep(feature: CurveFeature, sketch: (id: number) => Place
 		const lost = `A curve of the ${what} is missing. Choose the curves again.`;
 		if (feature.kind === 'surface_loft') {
 			const profiles = feature.profiles.map(all);
+			const rails = all(feature.rails ?? []);
+			if (!rails) return 'A loft rail is unavailable. Choose the rails again.';
 			if (profiles.length < 2) return 'Choose at least two profiles.';
 			return profiles.every(curves => curves !== undefined)
-				? { kind: 'surface_loft', id: feature.id, profiles: profiles.map(curves => ({ curves })) } : lost;
+				? { kind: 'surface_loft', id: feature.id, profiles: profiles.map(curves => ({ curves })), ...(rails.length ? { rails } : {}) } : lost;
 		}
 		if (feature.kind === 'patch') {
 			const curves = all(feature.boundary);
@@ -146,7 +148,7 @@ export function surfaceUsesBodies(step: CurveStep): boolean {
 	switch (step.kind) {
 		case 'patch': return onEdge(step.boundary);
 		case 'ruled': return onEdge(step.edges) || onBody(step.axis);
-		case 'surface_loft': return step.profiles.some(profile => onEdge(profile.curves));
+		case 'surface_loft': return step.profiles.some(profile => onEdge(profile.curves)) || onEdge(step.rails ?? []);
 		case 'surface_sweep': return step.support !== null || onEdge(step.path) || onEdge(step.profile ?? []);
 		case 'surface_revolution': return step.support !== null || onBody(step.axis) || onEdge(step.profile ?? []);
 		default: return step.support !== null;

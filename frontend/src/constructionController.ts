@@ -27,7 +27,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'liveSweepPath' | 'number' | 'profileSelection' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'straightBodyEdge'
-	| 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
+	| 'lofting' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
 /** `spline` is there while the item is a spline: it holds the construction points that change with it. */
@@ -516,6 +516,7 @@ export class ConstructionController {
 	private pickedPath() {
 		const { workspace } = this;
 		switch (workspace.tool) {
+			case 'loft': return pathSplines(workspace.lofting.loftRails);
 			case 'sweep': return pathSplines(workspace.sweeping.sweepPath);
 			case 'primitive': return pathSplines(workspace.primitiveDraft?.path ?? []);
 			case 'surfaceLoft':

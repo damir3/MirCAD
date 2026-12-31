@@ -9,7 +9,7 @@ import type { SelectionMode, ModelSelectionTarget, SketchRegionSelection } from 
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis' | 'comparison'
+	| 'lofting' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
@@ -339,7 +339,8 @@ export class ModelSelectionController {
 	/** Takes a spline from the tree for the path that a tool is picking. */
 	private pickPathSpline(id: number): boolean {
 		const target = { kind: 'construction', id } as const;
-		if (this.workspace.sweeping.pickingPath) this.workspace.sweeping.pickSweepPath(target);
+		if (this.workspace.lofting.pickingRail) this.workspace.lofting.pickRail(target);
+		else if (this.workspace.sweeping.pickingPath) this.workspace.sweeping.pickSweepPath(target);
 		else if (this.workspace.surfaceTools.pickingPath) this.workspace.surfaceTools.pickCurve(target);
 		else if (this.workspace.pathPatternToolController.pickingPath) this.workspace.pathPatternToolController.pickPath(target);
 		else return false;

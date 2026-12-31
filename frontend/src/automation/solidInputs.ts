@@ -13,6 +13,7 @@ const curveForms = '{ "sketch": id, "curves": [names or ids] }, all of its curve
 /** The curves that a surface starts from. */
 export const curvesField = `${curveForms}. A list joins them.`;
 export const pathField = `${curveForms}; or { "construction": id } for a spline in space, made with add_construction and fitSpline. A list joins them.`;
+export const railsField = `Optional independent guides, up to 16: ${curveForms}; or { "construction": id } for a spline in space. Each selected curve is one rail and must intersect every profile.`;
 export const sweepFields = {
 	chainSelection: 'true (default) goes on along what runs on smoothly.',
 	orientation: 'perpendicular (default) turns the profile with the path; parallel keeps it as it was drawn.',
@@ -67,7 +68,7 @@ const plate: PartOperation = box(60, 40, 10);
 export const solidInputs: Record<string, OperationInput> = {
 	loft: {
 		summary: 'A solid through closed areas of sketches or planar faces, one after another.',
-		fields: { profiles: 'A list in order, two or more; each as the profile of extrusion: { "sketch": id, "at": [x, y] } or { "face": … }.', ...operationFields },
+		fields: { profiles: 'A list in order, two or more; each as the profile of extrusion: { "sketch": id, "at": [x, y] } or { "face": … }.', rails: railsField, ...operationFields },
 		needed: [['profiles', 'sources']],
 		notes: 'Profiles with the same number of corners, begun at the same side, give the cleanest result.',
 		example: [
@@ -77,7 +78,7 @@ export const solidInputs: Record<string, OperationInput> = {
 		],
 		base: () => ({ sources: [], operation: 'new', target: null }),
 		translate: async (input, refs, current) => ({
-			...without(input, 'profiles'), ...await solidOperation(input, refs, current), ...(input.profiles === undefined ? {} : { sources: await refs.profile(input.profiles) }),
+			...without(input, 'profiles'), ...(input.rails === undefined ? {} : { rails: Array.isArray(input.rails) && !input.rails.length ? [] : await refs.path(input.rails) }), ...await solidOperation(input, refs, current), ...(input.profiles === undefined ? {} : { sources: await refs.profile(input.profiles) }),
 		}),
 	},
 	sweep: {

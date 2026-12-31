@@ -487,6 +487,8 @@ pub struct SurfaceSection {
 pub struct SurfaceLoftStep {
     pub id: u32,
     pub profiles: Vec<SurfaceSection>,
+    #[serde(default)]
+    pub rails: Vec<SweepPathItem>,
 }
 
 /// A surface that sketch curves, or edges and splines, that join end to end sweep along a path.
@@ -773,6 +775,8 @@ pub enum LoftProfile {
 pub struct LoftStep {
     pub id: u32,
     pub profiles: Vec<LoftProfile>,
+    #[serde(default)]
+    pub rails: Vec<SweepPathItem>,
     pub operation: Operation,
     pub target: Option<BodyId>,
 }

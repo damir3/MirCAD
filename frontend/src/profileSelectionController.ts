@@ -13,7 +13,7 @@ import { isSurfaceTool } from './surfaceToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'cellGridToolController' | 'embossToolController' | 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual'
+	| 'cellGridToolController' | 'embossToolController' | 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual' | 'lofting'
 	| 'modelBuild' | 'modelWorker' | 'pickingAxis' | 'pickingSweepPath' | 'planarFaceKey' | 'primitiveDraft'
 	| 'revolveAxis' | 'revolveAxisSource' | 'revolveExtent' | 'revolveFeatureId' | 'revolveOperationManual'
 	| 'sceneSelection' | 'setDefaultsForFirstExtrudePick' | 'setLoftProfileDefaults' | 'setLoftTargets'
@@ -277,9 +277,10 @@ export class ProfileSelectionController {
 		else if (this.workspace.tool === 'emboss') this.workspace.show(embossPrompt);
 		else if (this.workspace.tool === 'extrude') this.workspace.show(this.workspace.extrudeDragHint);
 		else if (this.workspace.tool === 'loft') {
-			if (!this.profileSelection.length) this.workspace.show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
+			if (this.workspace.lofting.pickingRail) this.workspace.show('Select sketch curves, construction splines or body edges as rails. Each rail must intersect every profile. Alt-click to pick an edge behind a sketch.');
+			else if (!this.profileSelection.length) this.workspace.show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
 			else if (this.profileSelection.length === 1) this.workspace.show('Select at least one more profile or planar face on a different plane.');
-			else this.workspace.show('Select more profiles, reorder them in the list, or apply Loft.');
+			else this.workspace.show('Select more profiles, reorder them, click Rails to add guides, or apply Loft.');
 		}
 		else if (this.workspace.tool === 'sweep') {
 			if (this.workspace.pickingSweepPath) this.workspace.show(this.workspace.sweepPath.length

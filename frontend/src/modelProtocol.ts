@@ -1090,6 +1090,7 @@ export type LoftStep = {
 	kind: 'loft';
 	id: number;
 	profiles: LoftProfileStep[];
+	rails?: SweepPathStep[];
 	operation: RevolveOperation;
 	target: number | null;
 };
@@ -1423,6 +1424,7 @@ export interface SurfaceLoftStep {
 	kind: 'surface_loft';
 	id: number;
 	profiles: { curves: SurfaceCurveStep[] }[];
+	rails?: SweepPathStep[];
 }
 
 /** Curves of one sketch, or edges and splines, swept along a path into a surface without ends. */

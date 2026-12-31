@@ -5,8 +5,9 @@ import { renderOrderedList } from './orderedList';
 import type { ProfileSelectionItem } from './profileSelection';
 import { faceIndices } from './modelInputs';
 import type { LoftProfileStep, LoftStep, ModelMesh, ModelResult, ModelStep, RevolveOperation } from './modelProtocol';
-import { solidIdsBefore } from './project';
-import type { LoftFeature } from './project';
+import { samePathItem, solidIdsBefore, type LoftFeature, type SweepPathRef } from './project';
+import { bodyOwner } from './modelProtocol';
+import type { SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -15,14 +16,20 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId'
 	| 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'profileSteps' | 'sceneSelection' | 'selectedFeatureId'
 	| 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show'
-	| 'showProfileHint' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
+	| 'showProfileHint' | 'canReferenceProfileFeature' | 'sweeping' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
 >;
 
 export class LoftController {
 	readonly loftTool = button('loft-tool');
 	readonly loftSettings = element<HTMLFormElement>('loft-settings');
 	readonly loftButton = button('loft');
-	private readonly loftProfilesStatus = element('loft-profiles-status');
+	private readonly loftProfilesStatus = button('loft-profiles-status');
+	private readonly loftRailsButton = button('loft-pick-rails');
+	private readonly loftClearRails = button('loft-clear-rails');
+	private readonly loftRailList = element<HTMLOListElement>('loft-rail-list');
+	loftRails: SweepPathRef[] = [];
+	private pickingRails = false;
+	get pickingRail(): boolean { return this.workspace.tool === 'loft' && this.pickingRails; }
 	private readonly loftClearProfiles = button('loft-clear-profiles');
 	private readonly loftProfileList = element<HTMLOListElement>('loft-profile-list');
 	private readonly loftOperation = segmented<RevolveOperation>('loft-operation');
@@ -41,6 +48,13 @@ export class LoftController {
 	private loftPreviewMesh: ModelMesh | undefined;
 
 	constructor(private readonly workspace: Workspace) {
+		this.loftProfilesStatus.onclick = () => this.setPickingRails(false);
+		this.loftRailsButton.onclick = () => this.setPickingRails(true);
+		this.loftClearRails.onclick = () => {
+			if (this.workspace.tool !== 'loft') return;
+			this.loftRails = [];
+			this.setPickingRails(true);
+		};
 		this.loftTool.onclick = () => this.beginLoft();
 		button('cancel-loft').onclick = () => this.workspace.chooseSketch(this.workspace.currentId);
 		this.loftClearProfiles.onclick = () => {
@@ -60,6 +74,50 @@ export class LoftController {
 			event.preventDefault();
 			this.applyLoft();
 		};
+	}
+
+	private setPickingRails(picking: boolean): void {
+		this.pickingRails = picking;
+		this.workspace.updateInspector();
+		this.workspace.showProfileHint();
+	}
+
+	pickRail(target: SweepPathPick): boolean {
+		if (!this.pickingRail) return false;
+		if (this.workspace.documents.isOpening) return true;
+		let rail: SweepPathRef;
+		if (target.kind === 'construction') {
+			const spline = this.workspace.sweeping.pathSpline(target.id);
+			if (!spline) return true;
+			rail = spline;
+		} else if (target.kind === 'sketch') {
+			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.sketchId);
+			if (!sketch) return true;
+			if (sketch.support && !this.workspace.canReferenceProfileFeature(sketch.support.feature)) {
+				this.workspace.show('Choose a curve supported by an earlier operation.', true);
+				return true;
+			}
+			rail = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
+		} else {
+			if (!this.workspace.canReferenceProfileFeature(bodyOwner(target.body))) {
+				this.workspace.show('Choose an edge from an earlier body.', true);
+				return true;
+			}
+			rail = target;
+		}
+		const existing = this.loftRails.findIndex(item => samePathItem(item, rail));
+		if (existing >= 0) this.loftRails.splice(existing, 1);
+		else if (this.loftRails.length < 16) this.loftRails.push(rail);
+		else { this.workspace.show('Select at most 16 loft rails.', true); return true; }
+		this.workspace.updateInspector();
+		this.workspace.showProfileHint();
+		return true;
+	}
+
+	private railLabel(rail: SweepPathRef): string {
+		if (rail.kind === 'edge') return `${this.workspace.bodyName(rail.body)} · Edge`;
+		if (rail.kind === 'construction') return this.workspace.documents.project.construction.find(item => item.id === rail.id)?.name ?? `Spline ${rail.id}`;
+		return `${this.workspace.documents.project.sketches.find(item => item.id === rail.sketch)?.name ?? `Sketch ${rail.sketch}`} · Curve`;
 	}
 
 	setLoftTargets(preferred?: number | null): void {
@@ -89,6 +147,8 @@ export class LoftController {
 		this.workspace.currentUnion = undefined;
 		this.workspace.selectedFeatureId = this.loftFeatureId = feature?.id;
 		this.workspace.profileSelection = [];
+		this.loftRails = structuredClone(feature?.rails ?? []);
+		this.pickingRails = false;
 		this.loftOperationManual = Boolean(feature);
 		this.loftOperation.value = feature?.operation ?? 'new';
 		this.setLoftTargets(feature?.target ?? preselected[0]?.body);
@@ -175,12 +235,28 @@ export class LoftController {
 			this.loftPreviewFailure = undefined;
 			this.loftPreviewMesh = undefined;
 			this.loftFeatureId = undefined;
+			this.loftRails = [];
+			this.pickingRails = false;
 			return;
 		}
 		const count = this.workspace.profileSelection.length;
 		this.loftProfilesStatus.textContent = count ? `${count} selected` : 'Select 2+';
 		this.loftProfilesStatus.classList.toggle('empty', count === 0);
 		this.loftClearProfiles.hidden = count === 0;
+		this.loftProfilesStatus.setAttribute('aria-pressed', String(!this.pickingRails));
+		this.loftRailsButton.textContent = this.loftRails.length ? `${this.loftRails.length} selected` : 'Select (optional)';
+		this.loftRailsButton.classList.toggle('empty', !this.loftRails.length);
+		this.loftRailsButton.setAttribute('aria-pressed', String(this.pickingRails));
+		this.loftClearRails.hidden = !this.loftRails.length;
+		renderOrderedList(this.loftRailList, this.loftRails.map(rail => ({ label: this.railLabel(rail) })), {
+			noun: 'rail',
+			move: (from, to) => {
+				const [rail] = this.loftRails.splice(from, 1);
+				this.loftRails.splice(to, 0, rail);
+				this.workspace.updateInspector();
+			},
+			remove: index => { this.loftRails.splice(index, 1); this.workspace.updateInspector(); this.workspace.showProfileHint(); },
+		});
 		this.renderLoftProfileList();
 
 		const profiles = this.workspace.profileSelection.flatMap(item => item.kind === 'profile'
@@ -190,11 +266,14 @@ export class LoftController {
 			const match = this.workspace.findBodyPickForFace(item.face);
 			return match ? [match] : [];
 		});
-		this.loftSelectionActive = profiles.length > 0 || faces.length > 0;
-		this.workspace.view?.setLoftSelection(profiles, faces);
+		const resolvedRails = this.loftRails.map(rail => this.workspace.sweeping.liveSweepPath([rail], false));
+		const railsValid = resolvedRails.every(rail => rail.pathSteps.length === 1);
+		const rails = resolvedRails.flatMap(rail => rail.pathSteps);
+		this.loftSelectionActive = profiles.length > 0 || faces.length > 0 || this.loftRails.length > 0;
+		this.workspace.view?.setLoftSelection(profiles, faces, resolvedRails.flatMap(rail => rail.polylines), resolvedRails.flatMap(rail => rail.edgePicks));
 
 		let step: LoftStep | undefined;
-		if (this.workspace.profileSelection.length >= 2) {
+		if (this.workspace.profileSelection.length >= 2 && railsValid) {
 			const loftProfiles: LoftProfileStep[] = [];
 			let valid = true;
 			for (const item of this.workspace.profileSelection) {
@@ -219,6 +298,7 @@ export class LoftController {
 					kind: 'loft',
 					id: this.loftFeatureId ?? this.workspace.newId(),
 					profiles: loftProfiles,
+					...(rails.length ? { rails } : {}),
 					operation: 'new',
 					target: null,
 				};
@@ -256,6 +336,7 @@ export class LoftController {
 				this.dispatchLoftPreview(this.pendingLoftPreview);
 			}
 		}
+		if (!railsValid) this.loftPreviewFailure = 'A loft rail is unavailable. Choose the rails again.';
 		this.updateLoftButton();
 	}
 
@@ -270,6 +351,7 @@ export class LoftController {
 			...(feature?.name ? { name: feature.name } : {}),
 			suppressed: feature?.suppressed,
 			sources: this.workspace.selectedProfileSources(),
+			...(this.loftRails.length ? { rails: structuredClone(this.loftRails) } : {}),
 			operation: op,
 			target: op === 'new' ? null : Number(this.loftTarget.value),
 		};

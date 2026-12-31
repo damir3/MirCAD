@@ -9,6 +9,7 @@ use super::{circle_loop, loft_sketch_profile, new_solid, rectangle};
 fn loft_two_rectangles_and_three_smooth_sections() {
     // Frustum from 20x20 at z=0 to 10x10 at z=15: V = h/3 * (A1 + A2 + sqrt(A1*A2)) = 5 * (400 + 100 + 200) = 3500
     let part = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
@@ -43,6 +44,7 @@ fn loft_two_rectangles_and_three_smooth_sections() {
         holes: vec![],
     };
     let smooth = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, rectangle(-8.0, -8.0, 16.0, 16.0)),
@@ -73,6 +75,7 @@ fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
     p1.holes.push(circle_loop(0.0, 0.0, 2.0, false));
 
     let hollow = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, p0.clone()),
@@ -107,6 +110,7 @@ fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
     m1.holes.push(circle_loop(10.0, 0.0, 3.0, false));
     m1.holes.push(circle_loop(-10.0, 0.0, 3.0, false));
     let multi = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![loft_sketch_profile(0.0, m0), loft_sketch_profile(10.0, m1)],
         operation: Operation::New,
@@ -122,6 +126,7 @@ fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
 
     // Only first profile has a hole -> falls back to solid outer loft:
     let solid_fallback = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, p0),
@@ -147,6 +152,7 @@ fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
     let mut s2 = rectangle(-8.0, -8.0, 16.0, 16.0);
     s2.holes.push(circle_loop(0.0, 0.0, 3.0, false));
     let smooth_hollow = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, s0),
@@ -163,6 +169,7 @@ fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
     // Compare against solid 3-section loft: hollow volume must be strictly smaller.
     s1.holes.clear();
     let smooth_solid = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(0.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
@@ -189,6 +196,7 @@ fn loft_supports_join_cut_intersect_and_face_profiles() {
     let joined = Part::build(vec![
         new_solid(1, rectangle(-10.0, -10.0, 20.0, 20.0), 10.0),
         Step::Loft(LoftStep {
+            rails: vec![],
             id: 2,
             profiles: vec![
                 LoftProfile::Face {
@@ -213,6 +221,7 @@ fn loft_supports_join_cut_intersect_and_face_profiles() {
     let cut = Part::build(vec![
         base,
         Step::Loft(LoftStep {
+            rails: vec![],
             id: 2,
             profiles: vec![
                 loft_sketch_profile(0.0, rectangle(-4.0, -4.0, 8.0, 8.0)),
@@ -234,6 +243,7 @@ fn loft_supports_join_cut_intersect_and_face_profiles() {
     let intersected = Part::build(vec![
         new_solid(1, rectangle(-10.0, -10.0, 20.0, 20.0), 10.0),
         Step::Loft(LoftStep {
+            rails: vec![],
             id: 2,
             profiles: vec![
                 loft_sketch_profile(0.0, rectangle(-4.0, -4.0, 8.0, 8.0)),
@@ -255,6 +265,7 @@ fn loft_supports_join_cut_intersect_and_face_profiles() {
 #[test]
 fn loft_rejects_fewer_than_two_or_consecutive_coplanar_profiles() {
     let one = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![loft_sketch_profile(0.0, rectangle(0.0, 0.0, 10.0, 10.0))],
         operation: Operation::New,
@@ -263,6 +274,7 @@ fn loft_rejects_fewer_than_two_or_consecutive_coplanar_profiles() {
     assert!(one.is_err());
 
     let coplanar = Part::build(vec![Step::Loft(LoftStep {
+        rails: vec![],
         id: 1,
         profiles: vec![
             loft_sketch_profile(5.0, rectangle(0.0, 0.0, 10.0, 10.0)),
@@ -272,4 +284,136 @@ fn loft_rejects_fewer_than_two_or_consecutive_coplanar_profiles() {
         target: None,
     })]);
     assert!(coplanar.is_err());
+}
+
+#[test]
+fn loft_rails_follow_sketch_and_multispan_space_curves() {
+    use super::super::steps::{ProfilePlane, SweepPathItem};
+    use solidcore_record::{Seg2, Vec2};
+
+    let build = |rails| {
+        Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
+                loft_sketch_profile(20.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
+            ],
+            rails,
+            operation: Operation::New,
+            target: None,
+        })])
+    };
+    let baseline = build(vec![])
+        .unwrap()
+        .body(1)
+        .unwrap()
+        .solid
+        .volume()
+        .unwrap();
+    let curved = SweepPathItem::Sketch {
+        support: None,
+        plane: Some(ProfilePlane::Frame(solidcore_record::Plane {
+            origin: [0.0, 0.0, 0.0].into(),
+            x: [1.0, 0.0, 0.0].into(),
+            y: [0.0, 0.0, 1.0].into(),
+        })),
+        segments: vec![Seg2::Cubic {
+            p0: Vec2::new(10.0, 0.0),
+            p1: Vec2::new(18.0, 6.0),
+            p2: Vec2::new(18.0, 14.0),
+            p3: Vec2::new(10.0, 20.0),
+        }],
+    };
+    let sketch = build(vec![curved.clone()]).unwrap();
+    let volume = sketch.body(1).unwrap().solid.volume().unwrap();
+    assert!(
+        volume > baseline * 1.2,
+        "The guide should bulge the loft: {volume} vs {baseline}"
+    );
+    assert!(
+        sketch
+            .body(1)
+            .unwrap()
+            .solid
+            .body
+            .is_manifold_solid()
+            .unwrap()
+    );
+
+    // The same cubic split at t=1/2 must stay one rail, with no approximation.
+    let space = SweepPathItem::Space {
+        segments: vec![
+            [
+                [10.0, 0.0, 0.0],
+                [14.0, 0.0, 3.0],
+                [16.0, 0.0, 6.5],
+                [16.0, 0.0, 10.0],
+            ],
+            [
+                [16.0, 0.0, 10.0],
+                [16.0, 0.0, 13.5],
+                [14.0, 0.0, 17.0],
+                [10.0, 0.0, 20.0],
+            ],
+        ],
+    };
+    let spatial = build(vec![space]).unwrap();
+    let spatial_volume = spatial.body(1).unwrap().solid.volume().unwrap();
+    assert!(
+        (spatial_volume - volume).abs() < 0.1,
+        "{spatial_volume} vs {volume}"
+    );
+    assert!(
+        spatial
+            .body(1)
+            .unwrap()
+            .solid
+            .body
+            .is_manifold_solid()
+            .unwrap()
+    );
+
+    let other = SweepPathItem::Space {
+        segments: vec![[
+            [-10.0, 0.0, 0.0],
+            [-18.0, 0.0, 6.0],
+            [-18.0, 0.0, 14.0],
+            [-10.0, 0.0, 20.0],
+        ]],
+    };
+    let pair = build(vec![curved.clone(), other]).unwrap();
+    assert!((pair.body(1).unwrap().solid.volume().unwrap() - volume).abs() < 0.1);
+    let reverse = SweepPathItem::Space {
+        segments: vec![[
+            [10.0, 0.0, 20.0],
+            [18.0, 0.0, 14.0],
+            [18.0, 0.0, 6.0],
+            [10.0, 0.0, 0.0],
+        ]],
+    };
+    assert!(
+        (build(vec![reverse])
+            .unwrap()
+            .body(1)
+            .unwrap()
+            .solid
+            .volume()
+            .unwrap()
+            - volume)
+            .abs()
+            < 0.1
+    );
+
+    // A guide cannot silently miss a section, stop before it, or be empty.
+    let missed = SweepPathItem::Space {
+        segments: vec![[
+            [30.0, 0.0, 0.0],
+            [35.0, 0.0, 6.0],
+            [35.0, 0.0, 14.0],
+            [30.0, 0.0, 20.0],
+        ]],
+    };
+    assert!(build(vec![missed]).is_err());
+    assert!(build(vec![SweepPathItem::Space { segments: vec![] }]).is_err());
+    assert!(build(vec![curved; 17]).err().unwrap().contains("16"));
 }

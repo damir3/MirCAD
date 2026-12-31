@@ -1,20 +1,67 @@
 //! Loft.
 
 use solidcore_ops::boolean::boolean;
+use solidcore_ops::sweep::railed::{RailLoft, RailSection, loft_rails, polyline_rail};
 use solidcore_ops::sweep::{
-    Curve as SweepCurve, LoftOptions, LoftSection, loft_with, match_loft_sections,
+    Curve as SweepCurve, LoftOptions, LoftSection, join_profile_pieces, loft_with,
+    match_loft_sections,
 };
 use solidcore_ops::{Body, BooleanOp};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::model::at;
 
-use super::math::dot;
+use super::math::{cross, dot, magnitude};
 use super::profile::{coplanar_planes, loop_signed_area, normalize_region, reverse_loop};
-use super::steps::{LoftProfile, LoftStep};
+use super::steps::{LoftProfile, LoftStep, SweepPathItem};
+use super::sweep::eval_sweep_curve;
 use super::{ModelBody, Part};
 
 impl Part {
+    /// Each selected curve is one guide, even when a fitted spline has several spans.
+    pub(super) fn loft_rails(&self, rails: &[SweepPathItem]) -> Result<Vec<SweepCurve>, String> {
+        if rails.len() > 16 {
+            return Err("Select at most 16 loft rails.".into());
+        }
+        rails
+            .iter()
+            .enumerate()
+            .map(|(index, rail)| {
+                let result = (|| {
+                    let curves = self.sweep_path(std::slice::from_ref(rail), false)?;
+                    if curves.len() == 1 {
+                        return Ok(curves[0].clone());
+                    }
+                    if curves.windows(2).any(|pair| {
+                        magnitude(
+                            eval_sweep_curve(&pair[0], 1.0).0 - eval_sweep_curve(&pair[1], 0.0).0,
+                        ) > 1e-6
+                    }) {
+                        return Err("The rail must be a connected curve.".into());
+                    }
+                    if curves
+                        .iter()
+                        .all(|curve| matches!(curve, SweepCurve::Line { .. }))
+                    {
+                        let mut points = Vec::new();
+                        for curve in &curves {
+                            let SweepCurve::Line { start, end } = curve else {
+                                unreachable!()
+                            };
+                            if points.is_empty() {
+                                points.push(*start);
+                            }
+                            points.push(*end);
+                        }
+                        return polyline_rail(&points).map_err(at("Join rail"));
+                    }
+                    join_profile_pieces(&curves).map_err(at("Join rail spline"))
+                })();
+                result.map_err(|error| format!("Rail {}: {error}", index + 1))
+            })
+            .collect()
+    }
+
     pub(super) fn loft(&self, step: LoftStep) -> Result<ModelBody, String> {
         if step.profiles.len() < 2 {
             return Err("Select at least two profiles to loft.".into());
@@ -51,7 +98,8 @@ impl Part {
             .iter()
             .map(|(plane, region)| (*plane, region.outer.clone()))
             .collect();
-        let mut tool = loft_loops(&outer_sections)?;
+        let rails = self.loft_rails(&step.rails)?;
+        let mut tool = loft_loops(&outer_sections, &rails)?;
 
         let hole_count = resolved[0].1.holes.len();
         if hole_count > 0
@@ -60,7 +108,7 @@ impl Part {
                 .all(|(_, region)| region.holes.len() == hole_count)
         {
             for hole_sections in match_hole_chains(&resolved, hole_count) {
-                let inner = loft_loops(&hole_sections)?;
+                let inner = loft_loops(&hole_sections, &[])?;
                 tool = boolean(tool, inner, BooleanOp::Subtract)
                     .map_err(at("Loft profile hole"))?
                     .ok_or("The profile hole removes the entire loft.")?;
@@ -77,7 +125,7 @@ impl Part {
     }
 }
 
-fn loft_loops(sections: &[(Plane, Loop2)]) -> Result<Body, String> {
+fn loft_loops(sections: &[(Plane, Loop2)], rails: &[SweepCurve]) -> Result<Body, String> {
     const MAX_LOFT_MATCH_SEGMENTS: usize = 2048;
     if sections.len() < 2 {
         return Err("Select at least two profiles to loft.".into());
@@ -119,6 +167,18 @@ fn loft_loops(sections: &[(Plane, Loop2)]) -> Result<Body, String> {
             return Err("Each loft profile must contain at least one curve.".into());
         }
         curve_sections.push(curves);
+    }
+    if !rails.is_empty() {
+        let sections: Vec<_> = sections
+            .iter()
+            .zip(curve_sections)
+            .map(|((plane, _), curves)| RailSection {
+                origin: plane.origin.into(),
+                normal: cross(plane.x, plane.y).into(),
+                curves,
+            })
+            .collect();
+        return loft_rails(&sections, rails, &RailLoft::new(0.01)).map_err(at("Loft rails"));
     }
     let degree = (sections.len() - 1).min(3) as u32;
     // Spaced the way saved lofts were made; the other spacing changes their shape.

@@ -9,7 +9,9 @@ import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
 import { resolveConstruction } from '../frontend/src/construction';
 import { resolveFeature } from '../frontend/src/featureParameters';
-import { datumFrame } from '../frontend/src/modelInputs';
+import { datumFrame, resolveSweepPath } from '../frontend/src/modelInputs';
+import { LoftController } from '../frontend/src/loftController';
+import type { ProfileSelectionItem } from '../frontend/src/profileSelection';
 import { sketchCurves, type BodySummary, type EdgeKey, type ModelRequest, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { emptyProject, featureSketchIds, featureToolsets, isSurfaceBody, planDeletion, readProject, type Feature, type PatchFeature, type Project, type RuledFeature, type SketchFeature, type SurfaceLoftFeature, type SurfaceSweepFeature, type SweepPathRef } from '../frontend/src/project';
@@ -227,7 +229,7 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		return elements.get(id)! as Record<string, unknown> & Row;
 	};
 	// The options of the icon rows, of which the first is chosen.
-	for (const [id, values] of Object.entries({ 'surface-sweep-orientation': ['parallel', 'perpendicular'], 'ruled-mode': ['normal', 'tangent', 'direction'] })) {
+	for (const [id, values] of Object.entries({ 'loft-operation': ['new', 'join', 'cut', 'intersect'], 'surface-sweep-orientation': ['parallel', 'perpendicular'], 'ruled-mode': ['normal', 'tangent', 'direction'] })) {
 		const options = values.map(value => ({ dataset: { value }, classList: { toggle: () => {}, contains: () => false }, setAttribute: () => {} }));
 		control(id).querySelectorAll = (() => options) as never;
 	}
@@ -305,6 +307,26 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		const lofted = document.features.at(-1) as SurfaceLoftFeature;
 		assert.deepEqual(lofted.profiles.map(profile => profile.map(item => item.kind === 'sketch' && item.sketch)), [[2, 2, 2, 2], [1, 1, 1, 1]]);
 		assert.equal(workspace.tool, 'select');
+
+		// Rails stay separate from profiles and survive reopening, removal and clearing.
+		controller.begin('surfaceLoft', lofted);
+		control('surface-loft-pick-rails').onclick!();
+		pick(3, rail.curves[0]);
+		controller.pickCurve({ kind: 'construction', id: 20 });
+		answer();
+		assert.deepEqual(sent.at(-1)!.step.kind === 'surface_loft' && sent.at(-1)!.step.rails?.map(item => item.kind), ['sketch', 'space']);
+		assert.equal(rows('surface-loft-profile-list').length, 2);
+		assert.equal(rows('surface-loft-rail-list').length, 2);
+		submit('surface-loft-settings');
+		const guided = document.features.at(-1) as SurfaceLoftFeature;
+		assert.deepEqual(guided.rails, [...refs(3, rail.curves), { kind: 'construction', id: 20 }]);
+		controller.begin('surfaceLoft', guided);
+		assert.equal(rows('surface-loft-rail-list').length, 2);
+		control('surface-loft-clear-rails').onclick!();
+		answer();
+		assert.equal(rows('surface-loft-rail-list').length, 0);
+		assert.equal(sent.at(-1)!.step.kind === 'surface_loft' && sent.at(-1)!.step.rails, undefined);
+		submit('surface-loft-settings');
 
 		// A construction spline can be picked, deselected and picked again as a loft profile.
 		controller.begin('surfaceLoft');
@@ -477,6 +499,58 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		answer();
 		submit('ruled-settings');
 		assert.deepEqual((({ kind, mode, distance, angle, edges }: RuledFeature) => [kind, mode, distance, angle, edges.length])(document.features.at(-1) as RuledFeature), ['ruled', 'normal', 10, 0, 4]);
+
+		// Solid Loft has separate profile/rail picking, live highlights, preview and saved references.
+		const loftMessages: Extract<ModelRequest, { type: 'loft-preview' }>[] = [];
+		let railHighlights: unknown[] = [];
+		const selectedProfiles: ProfileSelectionItem[] = [low, high].map((drawn, index) => ({
+			kind: 'profile', sketchId: index + 1, regionIndex: 0, region: drawn.state.regions[0], plane: frames[index],
+		}));
+		const loftWorkspace = {
+			...workspace, tool: 'select', previewHold: false, profileSelection: [] as ProfileSelectionItem[],
+			featureIndexById: () => -1, timelineActiveCount: () => 0, bodyOptions: () => {}, selectedProfileFaces: () => [],
+			selectedProfileSources: () => selectedProfiles.map(item => ({ kind: 'sketch', sketch: item.kind === 'profile' ? item.sketchId : 0, region: null })),
+			showProfileHint: () => {}, findBodyPickForFace: () => undefined,
+			modelBuild: { whenPrepared: Promise.resolve(), bodies: [], rebuild: () => {} },
+			modelWorker: { send: (data: typeof loftMessages[number]) => loftMessages.push(data) },
+			view: { setLoftPreview: () => {}, setLoftSelection: (...args: unknown[]) => { railHighlights = args; } },
+			sweeping: { ...workspace.sweeping, liveSweepPath: (path: SweepPathRef[]) => resolveSweepPath(document.sketches, path, false, () => true,
+				({ id }) => ({ state: states.get(id)!, plane: frames[id - 1] }), id => id === 20 ? spline : undefined) },
+			loadProfileSelection: async () => { loftWorkspace.profileSelection = structuredClone(selectedProfiles); loftWorkspace.updateInspector(); },
+			updateInspector: () => solidLoft.syncLoft(),
+		};
+		const solidLoft = new LoftController(loftWorkspace as never);
+		solidLoft.beginLoft();
+		loftWorkspace.profileSelection = structuredClone(selectedProfiles);
+		loftWorkspace.updateInspector();
+		const picked = { kind: 'sketch', sketchId: 3, curveId: rail.curves[0] } as const;
+		assert.equal(solidLoft.pickRail(picked), false);
+		control('loft-pick-rails').onclick!();
+		assert.equal(solidLoft.pickingRail, true);
+		for (const target of [picked, picked, picked, { kind: 'construction', id: 20 }, { kind: 'edge', body: 7, edge: border(0) }] as const) assert.equal(solidLoft.pickRail(target), true);
+		assert.equal(rows('loft-profile-list').length, 2);
+		assert.equal(rows('loft-rail-list').length, 3);
+		assert.equal((railHighlights[2] as unknown[]).length, 2);
+		assert.equal((railHighlights[3] as unknown[]).length, 1);
+		control('loft-profiles-status').onclick!();
+		assert.equal(solidLoft.pickingRail, false);
+		solidLoft.syncLoft(true);
+		const loftPreview = loftMessages.at(-1)!;
+		assert.deepEqual(loftPreview.step.rails?.map(item => item.kind), ['sketch', 'space', 'edge']);
+		solidLoft.receiveLoftPreview({ type: 'loft-preview', request: loftPreview.request, mesh: {} } as never);
+		assert.equal(control('loft').disabled, false);
+		solidLoft.applyLoft();
+		const savedLoft = document.features.at(-1);
+		assert.ok(savedLoft?.kind === 'loft');
+		assert.equal(savedLoft.rails?.length, 3);
+		solidLoft.beginLoft(savedLoft);
+		await Promise.resolve();
+		assert.equal(rows('loft-rail-list').length, 3);
+		control('loft-clear-rails').onclick!();
+		assert.equal(solidLoft.pickingRail, true);
+		assert.equal(rows('loft-rail-list').length, 0);
+		loftWorkspace.tool = 'select';
+		solidLoft.syncLoft();
 	} finally {
 		Object.assign(globalThis, before);
 	}

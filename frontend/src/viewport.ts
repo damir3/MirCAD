@@ -373,6 +373,9 @@ export function createViewport(
 	let revolvePlane: SketchPlane | undefined;
 	let revolvePreviewOperation: Operation = 'new';
 	let loftProfiles: readonly ProfilePick[] = [];
+	let loftRailCurves: readonly (readonly Point3[])[] = [];
+	let loftRailEdges: readonly EdgePick[] = [];
+	const highlightingLoft = () => pickMode === 'loft' || pickMode === 'sweepPath' && (loftProfiles.length > 0 || loftFaces.length > 0 || loftRailCurves.length > 0 || loftRailEdges.length > 0);
 	let cellGridProfiles: readonly ProfilePick[] = [];
 	let cellGridFaces: readonly BodyPick[] = [];
 	let embossProfiles: readonly ProfilePick[] = [];
@@ -1383,7 +1386,7 @@ export function createViewport(
 			? extrudeGizmo.getState()?.selectedProfiles ?? []
 			: pickMode === 'cellGrid' ? cellGridProfiles
 			: pickMode === 'emboss' ? embossProfiles
-			: pickMode === 'loft' ? loftProfiles
+			: highlightingLoft() ? loftProfiles
 				: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepProfiles
 					: revolveProfiles;
 		let changed = false;
@@ -1858,10 +1861,12 @@ export function createViewport(
 			: VIEWPORT_STYLES.edges.selected.opacity);
 		const selections = pickMode === 'measure' ? measureEdges : pickMode === 'construction'
 			? constructionPath ? [] : constructionSelection?.edges ?? []
+			: highlightingLoft() ? loftRailEdges
 			: (sweeping || patternPathActive) ? sweepEdges
 				: isHoleMode() ? holeEdges : (active || isPatternMode()) ? selectedEdges : [];
 		const chain = pickMode === 'edge' ? filletAutomatic : (sweeping || patternPathActive) ? sweepEdgeChain : [];
 		const polylines = pickMode === 'construction' && constructionPath ? [constructionPath.outline().map(entry => entry.point)]
+			: highlightingLoft() ? loftRailCurves
 			: (sweeping || patternPathActive) ? sweepSketchCurves
 			: (showsSplitTool() && splitToolCurve ? [splitToolCurve] : []);
 		paintEdges(selectedEdgeLine, selections, chain, polylines);
@@ -3189,7 +3194,7 @@ export function createViewport(
 				? patternFaces
 				: pickMode === 'extrude'
 					? (extrudeGizmo.getState()?.selectedFaces ?? [])
-					: pickMode === 'loft' ? loftFaces
+					: highlightingLoft() ? loftFaces
 					: pickMode === 'cellGrid' ? cellGridFaces
 					: pickMode === 'emboss' ? embossFaces
 						: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepFaces
@@ -3957,7 +3962,7 @@ export function createViewport(
 		} else if (draftPlaneGroup.visible) {
 			draftPlaneGroup.scale.setScalar(sceneExtent() * 0.8);
 		}
-		const showLoftPreview = (pickMode === 'loft' || heldPreviews.has('loft')) && loftPreview.geometry.hasAttribute('position');
+		const showLoftPreview = (highlightingLoft() || heldPreviews.has('loft')) && loftPreview.geometry.hasAttribute('position');
 		loftPreview.visible = showLoftPreview;
 		loftPreviewEdges.visible = showLoftPreview && loftPreviewEdges.geometry.hasAttribute('position');
 		cellGridOutlines.visible = (pickMode === 'cellGrid' || pickMode === 'cellGridPoint') && cellGridOutlines.geometry.hasAttribute('position');
@@ -6049,10 +6054,13 @@ export function createViewport(
 		}
 	}
 
-	function setLoftSelection(profiles: readonly ProfilePick[], faces: readonly BodyPick[]): void {
+	function setLoftSelection(profiles: readonly ProfilePick[], faces: readonly BodyPick[], curves: readonly (readonly Point3[])[] = [], edges: readonly EdgePick[] = []): void {
 		loftProfiles = profiles;
 		loftFaces = faces;
+		loftRailCurves = curves;
+		loftRailEdges = edges;
 		syncSelection();
+		syncEdgeHighlights();
 		render();
 	}
 
