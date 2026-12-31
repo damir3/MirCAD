@@ -435,7 +435,7 @@ export function createMirCadServer({ host, files, tab }: ServerOptions): McpServ
 
 	const items = z.union([z.array(id), z.literal('all')]).optional();
 	const layers = z.strictObject({
-		bodies: items.describe('Flat patterns too.'), sketches: items, construction: items.describe('Files do not keep this one.'), sections: items.describe('A hidden section does not cut.'), references: items,
+		bodies: items.describe('Flat patterns too.'), sketches: items, construction: items, sections: items.describe('A hidden section does not cut.'), references: items,
 	}).optional();
 	server.registerTool('set_view', {
 		title: 'Set the view',

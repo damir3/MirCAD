@@ -214,6 +214,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		camera: shownMode === 'assembly' ? modelCamera : view?.captureCamera(),
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: sceneVisibility.savedHiddenBodies },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
+		construction: { group: sceneVisibility.visibility.construction.group, hidden: [...sceneVisibility.visibility.construction.hidden] },
 		sections: { group: sceneVisibility.visibility.sections.group, hidden: [...sceneVisibility.visibility.sections.hidden] },
 		...(documents.project.references?.length ? { references: { group: sceneVisibility.visibility.references.group, hidden: [...sceneVisibility.visibility.references.hidden] } } : {}),
 		sketchVisibilityOverrides: [...sceneVisibility.sketchVisibilityOverrides],

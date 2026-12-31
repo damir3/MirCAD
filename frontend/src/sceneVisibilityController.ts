@@ -131,7 +131,7 @@ export class SceneVisibilityController {
 
 	resetVisibility(scene?: ProjectScene): void {
 		for (const kind of ['bodies', 'sketches', 'construction', 'sections', 'references'] as const) {
-			const saved = kind === 'construction' ? undefined : scene?.[kind];
+			const saved = scene?.[kind];
 			this.visibility[kind].group = saved?.group ?? true;
 			this.visibility[kind].hidden = new Set(saved?.hidden);
 		}

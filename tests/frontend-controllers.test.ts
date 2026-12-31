@@ -1337,6 +1337,7 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 		scene: {
 			bodies: { group: true, hidden: [] },
 			sketches: { group: true, hidden: [] },
+			construction: { group: false, hidden: [2] },
 			sections: { group: true, hidden: [4] },
 			sketchVisibilityOverrides: [],
 		},
@@ -1347,6 +1348,7 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 	assert.equal(loaded.sections?.[0].flip, true);
 	assert.equal(loaded.sections?.[0].showPlane, false);
 	assert.deepEqual(loaded.scene?.sections, { group: true, hidden: [4] });
+	assert.deepEqual(loaded.scene?.construction, { group: false, hidden: [2] });
 
 	// Direct deletion of Section 1 removes only Section 1
 	const delDirect = planDeletion(loaded, { kind: 'section', id: 3 }, new Map());

@@ -112,12 +112,13 @@ export class HeadlessDocument {
 	}
 
 	private captureScene(): ProjectScene {
-		const { features, sketches, sections: cuts = [], references: drawnAfter = [] } = this.documents.project;
-		const { bodies, sketches: drawn, sections, references, sketchVisibilityOverrides, ...rest } = this.scene;
+		const { features, sketches, construction: constructed, sections: cuts = [], references: drawnAfter = [] } = this.documents.project;
+		const { bodies, sketches: drawn, construction, sections, references, sketchVisibilityOverrides, ...rest } = this.scene;
 		/** What was deleted is not hidden any more: a new item may get the same id. */
 		const kept = (ids: readonly number[], items: readonly { id: number }[]) => ids.filter(id => items.some(item => item.id === (splitBodyOwner(id) ?? id)));
 		return {
 			...rest, bodies: { ...bodies, hidden: kept(bodies.hidden, features) }, sketches: { ...drawn, hidden: kept(drawn.hidden, sketches) },
+			...(construction ? { construction: { ...construction, hidden: kept(construction.hidden, constructed) } } : {}),
 			...(sections ? { sections: { ...sections, hidden: kept(sections.hidden, cuts) } } : {}),
 			...(references && drawnAfter.length ? { references: { ...references, hidden: kept(references.hidden, drawnAfter) } } : {}),
 			sketchVisibilityOverrides: kept(sketchVisibilityOverrides, sketches), timelineMarkerAfterId: this.marker,
@@ -127,7 +128,7 @@ export class HeadlessDocument {
 	private view(): ViewState {
 		const { mode, toolset } = this.documents;
 		const scene = this.captureScene();
-		const layer = (name: Exclude<ViewLayer, 'construction'>) => ({ group: scene[name]?.group ?? true, hidden: new Set(scene[name]?.hidden) });
+		const layer = (name: ViewLayer) => ({ group: scene[name]?.group ?? true, hidden: new Set(scene[name]?.hidden) });
 		const sketches = layer('sketches');
 		// The application does the same with the file: a sketch hides once an operation uses it, unless someone chose otherwise.
 		for (const id of this.documents.project.features.flatMap(feature => hidesItsSketches(feature) ? [...featureSketchIds(feature)] : [])) {
@@ -135,7 +136,7 @@ export class HeadlessDocument {
 		}
 		return {
 			workspace: mode === 'assembly' ? mode : toolset === 'solid' ? 'model' : toolset === 'sheet' ? 'sheet_metal' : toolset,
-			layers: { bodies: layer('bodies'), sketches, construction: { group: true, hidden: new Set() }, sections: layer('sections'), references: layer('references') },
+			layers: { bodies: layer('bodies'), sketches, construction: layer('construction'), sections: layer('sections'), references: layer('references') },
 		};
 	}
 
@@ -152,7 +153,6 @@ export class HeadlessDocument {
 	}
 
 	private setLayers(changes: readonly LayerChange[]): void {
-		if (changes.some(({ layer }) => layer === 'construction')) throw new AgentError('unavailable', 'Files do not keep which construction geometry is hidden, and there is no window here to hide it in.');
 		for (const { layer, hidden, chosen } of changes) {
 			this.scene = {
 				...this.scene, [layer]: { group: true, hidden: [...hidden] },

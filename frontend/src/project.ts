@@ -700,6 +700,7 @@ export interface ProjectScene {
 	camera?: ModelCameraState;
 	bodies: SavedVisibility;
 	sketches: SavedVisibility;
+	construction?: SavedVisibility;
 	sections?: SavedVisibility;
 	references?: SavedVisibility;
 	sketchVisibilityOverrides: number[];
@@ -1688,6 +1689,7 @@ function readProjectScene(value: unknown): ProjectScene | undefined {
 		camera: data.camera === undefined ? undefined : readSceneCamera(data.camera),
 		bodies: layer(data.bodies, readBodyId),
 		sketches: layer(data.sketches, id),
+		...(data.construction === undefined ? {} : { construction: layer(data.construction, id) }),
 		...(data.sections === undefined ? {} : { sections: layer(data.sections, id) }),
 		...(data.references === undefined ? {} : { references: layer(data.references, id) }),
 		sketchVisibilityOverrides: ids(data.sketchVisibilityOverrides, id),

@@ -109,6 +109,22 @@ test('without a browser, a part is built, changed, undone, saved and opened agai
 	assert.equal((await again.call('open_file', { path: 'plate.mircad' })).value.error, 'not_allowed');
 });
 
+test('a file keeps which construction geometry is hidden', options, async context => {
+	const folder = folderOf(context);
+	const { ok, edit } = await start(context, folder);
+	const { created } = await edit([
+		{ op: 'add_construction', as: 'low', mode: 'offsetPlane', plane: 'XY', offset: 10 },
+		{ op: 'add_construction', as: 'high', mode: 'offsetPlane', plane: 'XY', offset: 20 },
+	]);
+	const { id } = created.find(({ as }: Value) => as === 'low');
+	assert.deepEqual((await ok('set_view', { hide: { construction: [id] } })).hidden, { construction: [id] });
+	await ok('save_copy', { path: 'planes.mircad' });
+
+	const again = await start(context, folder, join(folder, 'planes.mircad'));
+	assert.deepEqual((await again.ok('set_view')).hidden, { construction: [id] });
+	assert.deepEqual((await again.ok('set_view', { show: { construction: 'all' } })).hidden, {});
+});
+
 test('without a browser, a coiled cable joins two plugs, follows them, and its file opens again', options, async context => {
 	const folder = folderOf(context);
 	const { ok, edit } = await start(context, folder);

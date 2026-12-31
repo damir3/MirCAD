@@ -90,7 +90,7 @@ Add them to the arguments of the server.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
 - `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
 - `undo_redo` takes the agent's own changes back, or makes them again.
-- `set_view` opens the Model, Surface, Sheet Metal, or Assembly workspace, turns the camera and frames the model, and shows or hides bodies, sketches, construction geometry, sections, and references. Files written with `save_copy` open the same way, except that they do not keep which construction geometry is hidden.
+- `set_view` opens the Model, Surface, Sheet Metal, or Assembly workspace, turns the camera and frames the model, and shows or hides bodies, sketches, construction geometry, sections, and references. Files written with `save_copy` open the same way.
 - `new_document` starts an empty document.
 - `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, inserts a file into the assembly, or adds an STL or 3MF file as a reference.
 - `save_copy` writes the document to a `.mircad` file.
