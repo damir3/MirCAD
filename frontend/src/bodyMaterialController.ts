@@ -34,7 +34,7 @@ export class BodyMaterialController {
 	private readonly finish = select('body-material-finish');
 	private readonly finishRow = element('body-material-finish-row');
 	private readonly dialog = new MaterialsDialog({
-		preview: materials => this.showMaterials(materials),
+		preview: materials => this.previewMaterials(materials),
 		apply: materials => this.applyMaterials(materials),
 		cancel: () => {
 			this.pending = undefined;
@@ -42,10 +42,12 @@ export class BodyMaterialController {
 		},
 	});
 	private pending: PendingAssignment | undefined;
+	/** The materials as the open dialog has them, until they are applied or dropped. */
+	private draft: readonly DocumentMaterial[] | undefined;
 	/** What the picker's options were built from, to rebuild them only when it changes. */
 	private pickerKey = '';
 
-	constructor(private readonly workspace: Workspace) {
+	constructor(private readonly workspace: Workspace, private readonly previewChanged: () => void) {
 		this.picker.onchange = () => this.pick(this.picker.value);
 		this.finish.append(...POWDER_FINISHES.map(finish => materialOption(finish.texture, finish.label)));
 		this.finish.onchange = () => {
@@ -71,8 +73,22 @@ export class BodyMaterialController {
 		return this.dialog.open;
 	}
 
+	/** The document's materials as they show now: the dialog's while it is open. */
+	get shownMaterials(): readonly DocumentMaterial[] | undefined {
+		return this.draft ?? this.workspace.documents.project.materials;
+	}
+
 	syncViewportBodyMaterials(): void {
+		const previewed = this.draft !== undefined;
+		this.draft = undefined;
 		this.showMaterials(this.workspace.documents.project.materials);
+		if (previewed) this.previewChanged();
+	}
+
+	private previewMaterials(materials: readonly DocumentMaterial[]): void {
+		this.draft = materials;
+		this.showMaterials(materials);
+		this.previewChanged();
 	}
 
 	/** Built bodies that came from others take their materials: copies and pieces once, flat patterns for as long as they have none of their own. */
@@ -246,7 +262,7 @@ export class BodyMaterialController {
 		usage.set(material.id, ids.length);
 		this.pending = { bodies: ids, material: material.id };
 		this.dialog.show([...materials, material], { select: material.id, usage, appearance: defaultBodyMaterial(getTheme()) });
-		this.showMaterials([...materials, material]);
+		this.previewMaterials([...materials, material]);
 	}
 
 	/** Keep the dialog's materials: bodies of deleted ones, in every part, get the default look. One undo step. */

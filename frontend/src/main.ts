@@ -867,7 +867,7 @@ const surfaceAnalysis: SurfaceAnalysisController = new SurfaceAnalysisController
 const comparison: CompareController = new CompareController(workspace, meshWorker);
 const bomDialog = new BomDialog();
 const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
-const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
+const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace, () => assembly?.refreshMaterials());
 
 // Neither mesh simplification nor the handle of a spline follows parameters. The other fields of construction are made as its mode asks.
 const featureValueControls = createFeatureValueControls(
@@ -1250,6 +1250,8 @@ assembly = new AssemblyController({
 	fit: () => workspaceViewport.fit(),
 	number: field => featureValueControls.number(field),
 	refreshFields: () => featureValueControls.refresh(),
+	materials: () => bodyMaterials.shownMaterials,
+	modalOpen: () => workspace.modalOpen(),
 	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
 	measureBodies: records => modelWorker.bodySizes(records),
 	measurePlaced: (records, placements, picks) => modelWorker.measureAssembly(records, placements, picks),
@@ -1612,10 +1614,7 @@ editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
 	hideSelectionItem(),
 	{ kind: 'separator' },
 	{ kind: 'action', id: 'parameters', label: 'Parameters…', icon: ICONS.parameters, shortcut: shortcut('P'), onSelect: documentCommands.parameters },
-	{
-		kind: 'action', id: 'materials', label: 'Materials…', icon: mircadIcons.body,
-		blocked: shownMode === 'assembly' && 'Materials are edited in Model: switch the workspace', onSelect: documentCommands.materials,
-	},
+	{ kind: 'action', id: 'materials', label: 'Materials…', icon: mircadIcons.body, onSelect: documentCommands.materials },
 ]);
 
 /** Edit ▸ Hide or Show: the selected browser items in Model, the selected components in Assembly. */

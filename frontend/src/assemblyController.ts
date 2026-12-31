@@ -74,6 +74,10 @@ export interface AssemblyWorkspace {
 	checkInterference(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void }): Promise<InterferenceResult[]>;
 	/** Each solid's volume and each surface's area, null where it could not be measured. */
 	measureBodies(records: Uint8Array[]): Promise<(BodySize | null)[]>;
+	/** The document's materials as they show now: the Materials dialog's while it is open. */
+	materials(): readonly DocumentMaterial[] | undefined;
+	/** Whether a modal dialog of the document is open. */
+	modalOpen(): boolean;
 	/** Measure bodies where components stand, as Measure does. */
 	measurePlaced(records: Uint8Array[], placements: MeasurePlacement[], picks: PlacedMeasurePick[]): Promise<MeasureReport>;
 	exportAssembly(format: AssemblyExportFormat, spec: AssemblyExportSpec): Promise<ExportedModel>;
@@ -713,7 +717,13 @@ export class AssemblyController {
 		const { documents } = this.workspace;
 		const { project } = documents;
 		const part = id === documents.activePartId ? project : documents.parts.find(part => part.id === id)?.project;
-		return part && partBodyMaterials({ ...part, materials: project.materials });
+		const materials = this.workspace.materials();
+		return part && partBodyMaterials({ ...part, materials: materials && [...materials] });
+	}
+
+	/** Show the components in the materials as they are now. */
+	refreshMaterials(): void {
+		if (this.active) this.updateView();
 	}
 
 	refresh(): void {
@@ -3779,7 +3789,7 @@ export class AssemblyController {
 
 	private keydown(event: KeyboardEvent): void {
 		const { documents } = this.workspace;
-		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.workspace.bomDialog.isOpen || this.workspace.menu.isOpen || documents.isSaving) return;
+		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.workspace.modalOpen() || this.workspace.menu.isOpen || documents.isSaving) return;
 		if (handleToolKey(event, 'assembly')) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
 		if (!event.ctrlKey && !event.metaKey && !event.altKey && this.treeKeydown(event)) {
