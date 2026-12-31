@@ -4,6 +4,8 @@ MirCAD is a parametric 3D CAD editor that runs in your browser. Design solid par
 
 **[Open the live demo](https://damir3.github.io/MirCAD/)** · [Quick Start](#quick-start) · [All features](./docs/features.md) · [AI agents](./docs/ai-agents.md)
 
+![An excavator arm with hydraulic cylinders in the Assembly workspace, with its components listed on the right](./docs/images/assembly.webp)
+
 ## Quick Start
 
 Open the [live demo](https://damir3.github.io/MirCAD/), or [run MirCAD locally](#development).
@@ -12,18 +14,24 @@ Open the [live demo](https://damir3.github.io/MirCAD/), or [run MirCAD locally](
 2. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
 3. To build an assembly, switch the workspace selector in the header from **Model** to **Assembly**.
 
-For ready-made models, open the `.mircad` files in [`tests/assets`](./tests/assets), such as a [hinged box](./tests/assets/hinged-box.mircad), a [gear train](./tests/assets/gear-train.mircad), an [excavator](./tests/assets/excavator.mircad), a [vase](./tests/assets/vase.mircad) made from surfaces, a [sheet metal enclosure](./tests/assets/sheet-metal-box.mircad), or a [tool holder](./tests/assets/sheet-metal-holder.mircad) bent from one side profile.
+To start from a ready-made model, choose **File > Examples**. There are mechanisms such as an excavator, a gear train, and a vise, sheet metal parts, and parametric models such as a propeller, a screwdriver, and a USB cable. The [list of examples](./tests/assets/README.md) says what each one shows.
 
 ## Features
 
-- **Sketches and parameters.** Draw constrained profiles with curves and text, and use expressions such as `width / 2` in dimensions and features.
-- **Solid modeling.** Extrude, revolve, loft, and sweep. Add fillets, chamfers, shells, drafts, embossing, cell grids, and patterns.
+| Solid modeling | Surface modeling | Sheet metal |
+| --- | --- | --- |
+| ![A USB cable coiled along a spline in space, in the Model workspace](./docs/images/modeling.webp) | ![A ship propeller with blades made from surfaces, in the Surface workspace](./docs/images/surface.webp) | ![A tool holder bent from one sheet, in the Sheet Metal workspace](./docs/images/sheet-metal.webp) |
+
+- **Sketches and parameters.** Draw constrained profiles with curves and text, open SVG and DXF drawings, or trace an image. Use expressions such as `width / 2` in dimensions and features.
+- **Solid modeling.** Extrude, revolve, loft along rails, and sweep. Add fillets, chamfers, shells, drafts, embossing, cell grids, and patterns.
+- **Splines in space.** Run 3D splines through points set by numbers, formulas, or the model, and use them as paths for pipes and cables or as rails and edges of surfaces.
 - **Gears, holes, and threads.** Generate gears, racks, worms, and timing belts with their pulleys. Add standard holes, threads, lead screws, and bottle necks.
 - **Feature history.** Edit, suppress, or insert operations at any step of the timeline.
 - **Modeling after a mesh.** Import an STL, 3MF, or 3D scan, and build an exact part after its recognized faces and sections.
 - **Surface modeling.** Create, trim, stitch, and thicken surfaces, and check how smoothly they meet.
 - **Sheet metal.** Bend flanges, hems, and folds that follow one rule for thickness and radius, then save flat patterns and nested sheets as DXF.
 - **Assemblies.** Connect components with joints and motion links, drag mechanisms, and make exploded views.
+- **Materials.** Choose plastics, metals, wood, and stone from the library, or create your own. Their densities give the masses of parts.
 - **Inspection.** Measure sizes and masses, cut sections, find interference, and export a bill of materials.
 - **AI agents.** Let an agent that supports [MCP](https://modelcontextprotocol.io) [build and check models](#connect-an-ai-agent) in the open document, or work on files without a browser.
 
@@ -36,8 +44,9 @@ The [feature guide](./docs/features.md) describes each of them in detail.
 | `.mircad` | Editable project | Editable project |
 | STEP | Solids, surfaces, and assemblies | Solids, surfaces, and assemblies |
 | STL, 3MF | Meshes as references to build after | Solids for 3D printing |
-| DXF | – | Flat patterns and nests of sheet metal parts |
+| DXF | 2D geometry in a sketch | Sketches, and flat patterns and nests of sheet metal parts |
 | SVG | 2D geometry in a sketch | 2D geometry of a sketch |
+| CSV | – | Bend tables and bills of materials |
 
 Keep the `.mircad` project as your working file: only it stores the parameters and the feature history. See [file format details](./docs/features.md#file-formats).
 
