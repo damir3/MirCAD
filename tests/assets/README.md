@@ -34,6 +34,7 @@ UPDATE_EXAMPLE_SIZES=1 npm test
 | `sheet-metal-box` | An enclosure with flanges, hems and cuts across the bends, driven by parameters. |
 | `sheet-metal-holder` | A tool holder from a contour flange, with a bend, a hem and a pattern of holes. |
 | `sheet-metal-shelf` | A wall box with a shelf and a divider that lock in it with tabs and slots, laid flat and nested. |
+| `plywood-wine-rack` | A plywood rack for 18 bottles: a box with finger joints, and a grid of square cells turned by 45°, whose sheets go into each other with Cross Slots and lock in the box with leaning tabs. Parameters set the pitch of the grid, the depth and the thickness, and the box follows. |
 
 ## Surfaces and solids
 

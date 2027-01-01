@@ -475,7 +475,7 @@ test('the example shelf box opens, follows its parameters, and its DXF reads bac
 	const made = await read();
 	assert.deepEqual(made.timeline.filter(({ problem, outdated }) => problem || outdated), []);
 	assert.deepEqual(made.bodies.map(({ name }) => name).sort(), ['Body', 'Divider', 'Left side', 'Right side', 'Shelf']);
-	assert.equal(made.tabSlots.flatMap(({ edges }) => edges).reduce((sum, { count }) => sum + count, 0), 17);
+	assert.equal(made.tabSlots.flatMap(({ edges }) => edges).reduce((sum, { count }) => sum + count, 0), 21);
 	assert.ok(made.tabSlots.every(({ warnings }) => !warnings));
 	assert.ok(await clear(made));
 
@@ -497,4 +497,22 @@ test('the example shelf box opens, follows its parameters, and its DXF reads bac
 	const changed = await read();
 	assert.deepEqual(changed.timeline.filter(({ problem }) => problem), []);
 	assert.ok(await clear(changed));
+});
+
+test('the example wine rack holds together at other sizes', async () => {
+	const context = setup();
+	await context.run('openFile', { name: 'plywood-wine-rack.mircad', data: readFileSync('tests/assets/plywood-wine-rack.mircad').toString('base64'), use: 'document' });
+	interface Part { timeline: { problem?: string; outdated?: true }[]; bodies: { id: number }[]; tabSlots: Slotted[]; crossSlots: Crossed[] }
+	const fits = async () => {
+		const { part } = await context.run('document', {}) as { part: Part };
+		assert.deepEqual(part.timeline.filter(({ problem }) => problem), []);
+		const [box, grid] = part.tabSlots, [{ crossings }] = part.crossSlots;
+		assert.deepEqual([box.edges.length, grid.edges.length, crossings.length], [4, 28, 17]);
+		assert.ok(grid.edges.every(({ angle }) => angle === 45) && crossings.every(({ angle }) => angle === 90));
+		const { clear } = await context.run('check', { kind: 'interference', bodies: part.bodies.map(({ id }) => id) }) as { clear: boolean };
+		assert.ok(clear);
+	};
+	await fits();
+	await build(context, Object.entries({ pitch: 110, depth: 300, sheet: 3 }).map(([name, expression]) => ({ op: 'set_parameter', name, expression })));
+	await fits();
 });

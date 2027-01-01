@@ -212,7 +212,7 @@ export const BODY_TEXTURES: readonly BodyTextureInfo[] = [
 	{
 		id: 'plywood',
 		label: 'Plywood',
-		defaultTileMm: 80,
+		defaultTileMm: 400,
 		normalStrength: 0.7,
 		defaultMaterial: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.2, ior: 1.45, texture: 'plywood', textureScale: 1 },
 	},
