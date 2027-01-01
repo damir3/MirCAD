@@ -84,13 +84,15 @@ const joined = (path: Path) => path.join('.');
 
 /** The fields of an operation: those it has, and the numbers it can have. */
 export function fieldNames(feature: Feature): string[] {
-	const present = Object.entries(feature).flatMap(([key, value]) => value === undefined || ['id', 'kind', 'expressions'].includes(key) ? [] : [key]);
+	const present = Object.entries(feature).flatMap(([key, value]) => value === undefined || ['id', 'kind', 'expressions', 'sourceNames'].includes(key) ? [] : [key]);
 	return [...new Set([...present, ...numericFields(feature).map(({ path }) => joined(path))])];
 }
 
 /** The operation as an agent reads and changes it: its expressions go by the fields they set. */
 export function readableFeature(feature: Feature): Fields {
 	const { expressions, ...fields } = feature;
+	// Says only how the kernel names the faces of copies, and is not for agents to set.
+	if ('sourceNames' in fields) delete fields.sourceNames;
 	if (!expressions) return fields;
 	const byField = numericFields(feature).flatMap(({ id, path, offset }) => {
 		const expression = expressions[id];

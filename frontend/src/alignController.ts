@@ -7,7 +7,7 @@ import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import type { FrameMarker } from './frameMarkers';
 import type { Expressions } from './parameters';
-import type { AlignFeature, Feature } from './project';
+import { withCopyNames, type AlignFeature, type Feature } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -317,7 +317,7 @@ export class AlignController {
 		if (!edit.from || !edit.to || !from || !to || !valid) return;
 		this.stopSettle();
 		const previous = edit.feature;
-		const updated: AlignFeature & { expressions?: Expressions } = {
+		const updated = withCopyNames<AlignFeature & { expressions?: Expressions }>({
 			kind: 'align',
 			id: previous?.id ?? this.workspace.newId(),
 			...(previous?.name ? { name: previous.name } : {}),
@@ -327,7 +327,7 @@ export class AlignController {
 			createCopy: this.copyInput.checked,
 			...alignment,
 			...(previous?.suppressed ? { suppressed: true } : {}),
-		};
+		}, previous);
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = JSON.stringify(previous) !== JSON.stringify(updated);
 		if (changed) {

@@ -6,6 +6,7 @@ mod blends;
 mod boundary_fill;
 mod cells;
 mod combine;
+mod copies;
 mod cross_slot;
 mod draft_pull;
 mod emboss;

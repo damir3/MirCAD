@@ -9,7 +9,7 @@ import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { createTransformedConstructionItem, reflectionMatrix } from '../frontend/src/patternConstruction';
 import { patternableFeatureIds, resolveFeatureFaces } from '../frontend/src/patternFeatures';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
-import { emptyProject, planDeletion, readProject, type Project } from '../frontend/src/project';
+import { emptyProject, planDeletion, readProject, withCopyNames, type Project } from '../frontend/src/project';
 
 const box = { kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [20, 0, 0],
 	operation: 'new', target: null, shape: { type: 'box', length: 6, width: 6, height: 6 } };
@@ -184,4 +184,26 @@ test('mirrored construction points, axes and planes survive project round-trip w
 	assert.deepEqual(resolver.item(2)?.geometry, { kind: 'axis', points: [[10, 0, 0], [9, 0, 0]] });
 	const geom = resolver.item(3)?.geometry;
 	assert.ok(geom?.kind === 'plane' && Math.abs(geom.plane.origin[0] - 8) < 1e-8);
+});
+
+test('copies are named after their sources only in operations made so, and keep their way when changed', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const bodies = { object: 'bodies', bodies: [1], faces: [], features: [] };
+	const moved = { kind: 'move', id: 5, object: 'bodies', moveType: 'free', bodies: [1], faces: [], pivot: [0, 0, 0], translation: [0, 90, 0], rotation: [0, 0, 0], createCopy: true };
+	const older = load({ ...mirror, ...bodies }, { ...pattern, ...bodies }, moved);
+	const marks = (items: readonly object[]) => items.map(item => 'sourceNames' in item && item.sourceNames);
+	assert.deepEqual(marks(older.features), [false, false, false, false]);
+	assert.deepEqual(marks((await plan(older)).steps), [false, false, false, false]);
+	assert.deepEqual(marks(older.features.map(feature => withCopyNames(feature, feature))), [false, false, false, false]);
+
+	const made = { ...older, features: older.features.map(feature => withCopyNames(feature)) };
+	assert.deepEqual(marks(made.features), [false, true, true, true]);
+	const reopened = await readProjectFile(await writeProjectFile(made));
+	assert.deepEqual(marks(reopened.features), [false, true, true, true]);
+	assert.deepEqual(marks((await plan(reopened)).steps), [false, true, true, true]);
+	assert.deepEqual(marks(reopened.features.map(feature => withCopyNames(feature, feature))), [false, true, true, true]);
+
+	// A move that starts to make a copy has no names of it in later operations yet.
+	const move = { ...older.features[3], createCopy: false };
+	assert.deepEqual(marks([withCopyNames(move), withCopyNames({ ...move, createCopy: true }, move)]), [false, true]);
 });

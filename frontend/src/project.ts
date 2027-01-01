@@ -1,6 +1,6 @@
 import { beltProfiles } from './beltCatalog';
 import { coilSections, coilTypes, flangeEnds, gearError, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CellGridCellKey, CellGridSettings, CellGridShape, EmbossSettings, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import type { CellGridCellKey, CellGridSettings, CellGridShape, CopyNames, EmbossSettings, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, defaultEmbossSettings, embossSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, constructionReferences, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
@@ -586,7 +586,7 @@ export type MoveFeature = MoveStep & {
 	suppressed?: boolean;
 };
 /** Bodies moved so the From frame sits on the To frame; both resolve again on every rebuild. */
-export type AlignFeature = Alignment & {
+export type AlignFeature = Alignment & CopyNames & {
 	kind: 'align';
 	id: number;
 	name?: string;
@@ -659,6 +659,26 @@ export type StepImportFeature = StepImportStep & { name?: string; suppressed?: b
 /** Most solids one import holds: the kernel's extra bodies of one operation. */
 export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
+
+type Copying = CopyNames & { kind: Feature['kind']; createCopy?: boolean };
+
+const patternKinds: readonly Feature['kind'][] = ['mirror', 'rectangular_pattern', 'circular_pattern', 'path_pattern'];
+
+/** Whether an operation may make copies of bodies, whose faces need names. */
+const makesCopies = ({ kind, createCopy }: Copying) => patternKinds.includes(kind) || ((kind === 'move' || kind === 'align') && Boolean(createCopy));
+
+/**
+ * An operation being made or changed, with its copies named after their sources (see `CopyNames`).
+ * Copies that `previous`, the operation as it was, numbers stay so: later operations hold their names.
+ */
+export function withCopyNames<F extends Copying>(feature: F, previous?: Copying): F {
+	const named = { ...feature };
+	delete named.sourceNames;
+	if (makesCopies(feature) && (!previous || !makesCopies(previous) || previous.sourceNames)) named.sourceNames = true;
+	return named;
+}
+
+const readCopyNames = (feature: { sourceNames?: unknown }): CopyNames => feature.sourceNames === true ? { sourceNames: true } : {};
 
 export type Feature = (ProfileFeature | CurveFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FlangeFeature | HemFeature | TabSlotFeature | CrossSlotFeature | BendFeature | FlatPatternFeature | UnfoldFeature | RefoldFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
@@ -2515,7 +2535,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			}
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				bodies: alignBodies, from, to, createCopy, ...alignment, suppressed,
+				bodies: alignBodies, from, to, createCopy, ...alignment, suppressed, ...readCopyNames(feature),
 			};
 		}
 		if (kind === 'move') {
@@ -2583,7 +2603,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
 				object: moveObject as MoveObject, bodies: moveBodies, faces: moveFaces,
-				pivot, translation, rotation, createCopy,
+				pivot, translation, rotation, createCopy, ...readCopyNames(feature),
 				...(moveType ? { moveType } : {}),
 				...(originPoint ? { originPoint } : {}),
 				...(targetPoint ? { targetPoint } : {}),
@@ -2656,7 +2676,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			}
 			return { object: patternObject as PatternObject, bodies: patternBodies, faces: patternFaces, features: patternFeatures };
 		}
-		function readPatternOperation(source: PatternObject): { operation: Operation; target?: number } {
+		function readPatternOperation(source: PatternObject): { operation: Operation; target?: number } & CopyNames {
 			const operation = feature.operation ?? 'new';
 			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
 				throw new Error('Invalid pattern operation.');
@@ -2670,7 +2690,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			} else if (source === 'bodies' && operation === 'intersect') {
 				priorSplitFeatures.add(featureId);
 			}
-			return { operation: source === 'bodies' ? operation : 'new', ...(target !== null ? { target } : {}) };
+			return { operation: source === 'bodies' ? operation : 'new', ...(target !== null ? { target } : {}), ...readCopyNames(feature) };
 		}
 		if (kind === 'mirror') {
 			const selection = readPatternSelection();

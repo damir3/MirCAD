@@ -14,7 +14,7 @@ import {
 	type PathPatternStep, type PathStartType, type PatternDirection, type Point3,
 	type SampledPath,
 } from './modelProtocol';
-import { samePathItem, type Feature, type PathPatternFeature, type SweepPathRef } from './project';
+import { samePathItem, withCopyNames, type Feature, type PathPatternFeature, type SweepPathRef } from './project';
 import { operationColor, VIEWPORT_STYLES } from './styles';
 import type { TransformGizmoState } from './transformGizmo';
 import type { PatternCheckboxItem, SweepPathPick } from './viewport';
@@ -1102,7 +1102,7 @@ export class PathPatternController {
 		const operation = (edit.object === 'bodies' ? this.operationSelect.value : 'new') as Operation;
 		const target = edit.object === 'bodies' && operation !== 'new' && !this.targetRow.hidden && this.targetSelect.value
 			? Number(this.targetSelect.value) : null;
-		const updated: Feature = {
+		const updated = withCopyNames<Feature & PathPatternFeature>({
 			kind: 'path_pattern',
 			id: previous?.id ?? this.workspace.newId(),
 			...(previous?.name ? { name: previous.name } : {}),
@@ -1125,7 +1125,7 @@ export class PathPatternController {
 			suppressedIndices,
 			operation,
 			...(target !== null ? { target } : {}),
-		};
+		}, previous);
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = JSON.stringify(updated) !== JSON.stringify(previous);
 		if (changed) {

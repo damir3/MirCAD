@@ -1011,7 +1011,7 @@ export async function prepareModelSteps(
 			const {
 				id, object, bodies, faces: patFaces, features: patFeatures,
 				tangentChain, quantity, spacing, startType, startDistance, startFraction, flipDirection,
-				distribution, orientation, suppression, suppressedIndices, operation, target,
+				distribution, orientation, suppression, suppressedIndices, operation, target, sourceNames,
 			} = feature;
 			steps.push({
 				kind: 'path_pattern', id, object, bodies, faces: patFaces, features: patFeatures,
@@ -1019,6 +1019,7 @@ export async function prepareModelSteps(
 				...(flipDirection ? { flipDirection } : {}),
 				distribution, orientation, suppression, suppressedIndices, operation,
 				...(target != null ? { target } : {}),
+				...(sourceNames ? { sourceNames } : {}),
 			});
 			await acceptFeature(feature, (feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect')) || feature.object === 'features');
 			if (!context.isCurrent()) return;

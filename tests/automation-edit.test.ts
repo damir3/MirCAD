@@ -258,3 +258,14 @@ test('a name from an earlier edit of a sketch is told to be gone', async () => {
 	const id = documents.project.sketches[0].id;
 	await refused(made, () => edit([{ op: 'edit_sketch', id, constraints: [{ horizontal: 'bar' }] } as PartOperation]), 'invalid_operation', /no "bar" in the sketch.*earlier edit.*IDs/);
 });
+
+test('copies an agent makes are named after their sources, which it is not told of', async () => {
+	const older = { kind: 'mirror', id: 4, object: 'bodies', bodies: [3], faces: [], features: [], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new' } as unknown as Feature;
+	const { documents, edit } = setup([...features(), older]);
+	await edit([{ op: 'add_feature', kind: 'mirror', bodies: [3], plane: 'XZ' }, { op: 'edit_feature', id: 4, set: { plane: 'XZ' } }]);
+	const [before, made] = documents.project.features.filter(feature => feature.kind === 'mirror');
+	assert.deepEqual([before.sourceNames, made.sourceNames], [undefined, true]);
+	assert.ok(!('sourceNames' in readableFeature(made)));
+	await edit([{ op: 'edit_feature', id: made.id, set: { plane: 'XY' } }]);
+	assert.equal((documents.project.features.find(({ id }) => id === made.id) as typeof made).sourceNames, true);
+});

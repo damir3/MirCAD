@@ -65,14 +65,32 @@ fn same_middle(a: [f64; 3], b: [f64; 3]) -> bool {
     magnitude(Vec3::from(a) - Vec3::from(b)) < SAME_MIDDLE
 }
 
+/// The role of a face of `copy`, as `copy:0` or `mirror:2`, named after the face it is a copy of.
+pub(super) fn copied_role(copy: &str, source: &FaceKey) -> String {
+    format!("{copy}:of:{}:{}", source.feature, source.role)
+}
+
+/// The role a face of a copy was named after by [`copied_role`], if it was.
+fn source_role(role: &str) -> Option<&str> {
+    let mut parts = role.splitn(5, ':');
+    let is_copy = matches!(parts.next()?, "copy" | "mirror");
+    let (_, of) = (parts.next()?, parts.next()?);
+    let (_, source) = (parts.next()?, parts.next()?);
+    (is_copy && of == "of").then_some(source)
+}
+
 /// The kind of face a name that counts faces is of, as `axis:plane` of `axis:plane:7`; none for a
-/// name that a sketch or a source gave.
+/// name that a sketch or a source gave. That of a copy is of the kind its source is.
 fn numbered(role: &str) -> Option<&str> {
     let (kind, number) = role.rsplit_once(':')?;
     if number.is_empty() || !number.bytes().all(|digit| digit.is_ascii_digit()) {
         return None;
     }
-    match kind.split(':').next()? {
+    let mut source = kind;
+    while let Some(role) = source_role(source) {
+        source = role;
+    }
+    match source.split(':').next()? {
         "face" => Some("face"),
         "axis" | "copy" | "mirror" => Some(kind),
         _ => None,

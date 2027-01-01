@@ -127,8 +127,8 @@ export function draftStep(feature: DraftFeature): DraftStep {
 }
 
 export function moveStep(feature: MoveFeature): MoveStep {
-	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
-	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy, sourceNames } = feature;
+	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy, ...(sourceNames ? { sourceNames } : {}) };
 }
 
 /** Align runs as a whole-body move by the matrix its frames resolved to on this rebuild. */
@@ -136,7 +136,7 @@ export function alignStep(feature: AlignFeature, matrix: Matrix4): MoveStep {
 	return {
 		kind: 'move', id: feature.id, object: 'bodies', bodies: feature.bodies, faces: [],
 		pivot: [0, 0, 0], translation: [0, 0, 0], rotation: [0, 0, 0], createCopy: feature.createCopy,
-		matrix: [...matrix.elements],
+		matrix: [...matrix.elements], ...(feature.sourceNames ? { sourceNames: true } : {}),
 	};
 }
 
@@ -170,8 +170,8 @@ export function scaleStep(feature: ScaleFeature): ScaleStep {
 }
 
 export function mirrorStep(feature: MirrorFeature, plane: MirrorStep['plane']): MirrorStep {
-	const { kind, id, object, bodies, faces, features, operation, target } = feature;
-	return { kind, id, object, bodies, faces, features, plane, operation, ...(target != null ? { target } : {}) };
+	const { kind, id, object, bodies, faces, features, operation, target, sourceNames } = feature;
+	return { kind, id, object, bodies, faces, features, plane, operation, ...(target != null ? { target } : {}), ...(sourceNames ? { sourceNames } : {}) };
 }
 
 export function rectangularPatternStep(feature: RectangularPatternFeature): RectangularPatternStep {
@@ -179,7 +179,7 @@ export function rectangularPatternStep(feature: RectangularPatternFeature): Rect
 		kind, id, object, bodies, faces, features, axis1, axis2,
 		direction1, quantity1, spacing1,
 		direction2, quantity2, spacing2,
-		suppression, suppressedIndices, operation, target,
+		suppression, suppressedIndices, operation, target, sourceNames,
 	} = feature;
 	return {
 		kind, id, object, bodies, faces, features,
@@ -189,6 +189,7 @@ export function rectangularPatternStep(feature: RectangularPatternFeature): Rect
 		direction2, quantity2, spacing2,
 		suppression, suppressedIndices, operation,
 		...(target != null ? { target } : {}),
+		...(sourceNames ? { sourceNames } : {}),
 	};
 }
 
@@ -196,13 +197,14 @@ export function circularPatternStep(feature: CircularPatternFeature): CircularPa
 	const {
 		kind, id, object, bodies, faces, features, axis,
 		distribution, totalAngle, quantity,
-		suppression, suppressedIndices, operation, target,
+		suppression, suppressedIndices, operation, target, sourceNames,
 	} = feature;
 	return {
 		kind, id, object, bodies, faces, features, axis,
 		distribution, totalAngle, quantity,
 		suppression, suppressedIndices, operation,
 		...(target != null ? { target } : {}),
+		...(sourceNames ? { sourceNames } : {}),
 	};
 }
 

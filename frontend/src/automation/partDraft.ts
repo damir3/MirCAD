@@ -10,7 +10,7 @@ import { splitBodyOwner, type FaceProjection, type FlatPattern, type ImportedSte
 import { mapSketchExpressions, parameterGraph, readParameters, renameExpression, usedParameters, type ProjectParameter } from '../parameters';
 import { laidPatterns, nestDefaults, nestInput, nestPlane, nestProblem, nestSnapshot, nestStamp } from '../nestSketch';
 import type { NestInput, NestLayout } from '../nesting';
-import { isFlatPatternBody, nextItemId, openUnfolds, planDeletion, readProjectData, type DeletionPlan, type Feature, type Nest, type Project, type SketchFeature, type TabSlotDraft } from '../project';
+import { isFlatPatternBody, nextItemId, openUnfolds, planDeletion, readProjectData, withCopyNames, type DeletionPlan, type Feature, type Nest, type Project, type SketchFeature, type TabSlotDraft } from '../project';
 import { defaultSheetRule, ensureSheetRule, firstSheetRule, giveSheetMaterial, setSheetMaterial } from '../sheetRule';
 import { markerAfterDeletion, removeFromProject } from '../projectDeletion';
 import { activeFeatureCount, type PlacedSketch, type TimelineMarker } from '../partBuildService';
@@ -357,7 +357,7 @@ export class PartDraft {
 		const base = { kind, id, ...featureInputs[kind].base(input), ...(name ? { name: name.trim().slice(0, nameLimit) } : {}) };
 		const references = new References(this.before(this.marker));
 		const set = await translateInput(kind, input, references, base);
-		const feature = await this.withWalls(editFeature(base as unknown as Feature, set, [], this.values), this.marker);
+		const feature = withCopyNames(await this.withWalls(editFeature(base as unknown as Feature, set, [], this.values), this.marker));
 		this.insert({ kind: 'feature', item: feature });
 		ensureSheetRule(this.project);
 		giveSheetMaterial(this.project, feature);
@@ -514,7 +514,7 @@ export class PartDraft {
 		const marker = place > 0 ? entries[place - 1].id : null;
 		const references = new References(this.before(marker, features.slice(0, index)));
 		const change = await translateInput(inputKind(features[index]), set, references, features[index] as unknown as Fields);
-		features[index] = await this.withWalls(editFeature(features[index], change, unset, this.values), marker, features.slice(0, index));
+		features[index] = withCopyNames(await this.withWalls(editFeature(features[index], change, unset, this.values), marker, features.slice(0, index)), features[index]);
 		this.check();
 		const feature = this.project.features[index];
 		const unknown = unknownFields(feature, change);

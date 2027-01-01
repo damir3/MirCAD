@@ -236,7 +236,7 @@ fn moving_a_surface_keeps_its_names_and_kind() {
         20.0,
     );
     let matrix = solidcore_ops::affine::translation([5.0, 0.0, 1.0]).unwrap();
-    let moved = base.move_body(2, None, &matrix, true).unwrap();
+    let moved = base.move_body(2, None, &matrix, true, false).unwrap();
     assert_eq!(BodyKind::of(&record(&moved)), BodyKind::Surface);
     assert_eq!(
         ends(&moved, &border("Line-1", "start")),
@@ -244,7 +244,7 @@ fn moving_a_surface_keeps_its_names_and_kind() {
     );
     assert_unique_names(&moved);
 
-    let copy = base.move_body(2, Some(0), &matrix, true).unwrap();
+    let copy = base.move_body(2, Some(0), &matrix, true, false).unwrap();
     assert_unique_names(&copy);
     let keys = copy.edge_keys(&record(&copy));
     let borders = keys.iter().flatten().filter_map(|key| match key {

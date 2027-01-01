@@ -37,6 +37,11 @@ pub struct MoveStep {
     pub rotation: [f64; 3],
     #[serde(default)]
     pub create_copy: bool,
+    /// Whether the copies name their faces after the faces they are copies of (see
+    /// `ModelBody::name_copied`). Operations of older files do not: they name them by number, and
+    /// later operations of those files hold such names.
+    #[serde(default)]
+    pub source_names: bool,
     /// A rigid motion given whole, as the 16 numbers of a column-major 4×4 matrix (Three.js
     /// `Matrix4.elements`). When set, `pivot`, `translation` and `rotation` are ignored, and a
     /// motion that leaves the bodies in place is allowed: Align finds them already aligned.

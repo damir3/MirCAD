@@ -338,7 +338,17 @@ export type MoveType = 'free' | 'translate' | 'rotate' | 'point_to_point' | 'poi
 
 export type MirrorPlane = DraftNeutralPlane;
 
-export interface MirrorStep {
+/** An operation that may make copies of bodies. */
+export interface CopyNames {
+	/**
+	 * The copies name their faces after the faces they are copies of, so that the names outlast a change
+	 * of sizes. Copies of older files have none of this: they number their faces, and later operations of
+	 * those files hold such names.
+	 */
+	sourceNames?: true;
+}
+
+export interface MirrorStep extends CopyNames {
 	kind: 'mirror';
 	id: number;
 	object: PatternObject;
@@ -474,7 +484,7 @@ export type PatternAxis =
 	| ({ kind: 'edge' } & EdgePick)
 	| { kind: 'direction'; direction: Point3; name?: string };
 
-export interface RectangularPatternStep {
+export interface RectangularPatternStep extends CopyNames {
 	kind: 'rectangular_pattern';
 	id: number;
 	object: PatternObject;
@@ -587,7 +597,7 @@ export type CircularAxis =
 	| { kind: 'face'; body: number; face: FaceKey }
 	| { kind: 'line'; origin: Point3; direction: Point3; name?: string };
 
-export interface CircularPatternStep {
+export interface CircularPatternStep extends CopyNames {
 	kind: 'circular_pattern';
 	id: number;
 	object: CircularPatternObject;
@@ -659,7 +669,7 @@ export type PathPatternObjectType = CircularPatternObjectType;
 export type PathStartType = 'distance' | 'fraction';
 export type PathOrientation = 'identical' | 'path_direction';
 
-export interface PathPatternStep {
+export interface PathPatternStep extends CopyNames {
 	kind: 'path_pattern';
 	id: number;
 	object: PathPatternObject;
@@ -830,7 +840,7 @@ export function computePathPatternInstances(params: {
 	return instances;
 }
 
-export interface MoveStep {
+export interface MoveStep extends CopyNames {
 	kind: 'move';
 	id: number;
 	object: MoveObject;
@@ -900,10 +910,11 @@ const sameMiddle = 1e-3;
 
 const near = (a: Point3, b: Point3) => Math.hypot(...a.map((value, axis) => value - b[axis])) < sameMiddle;
 
-/** The kind of face a name that counts faces is of, as `axis:plane` of `axis:plane:7`. */
+/** The kind of face a name that counts faces is of, as `axis:plane` of `axis:plane:7`. That of a copy is of the kind its source is. */
 function numberedKind({ role }: FaceKey): string | undefined {
-	const kind = /^((?:face|axis|copy|mirror):.*):\d+$/.exec(role)?.[1];
-	return kind?.startsWith('face:') ? 'face' : kind;
+	const [, copies, source] = /^((?:(?:copy|mirror):\d+:of:\d+:)*)(.*)$/.exec(role) ?? [];
+	const kind = /^((?:face|axis|copy|mirror):.*):\d+$/.exec(source ?? '')?.[1];
+	return kind?.startsWith('face:') ? 'face' : kind && copies + kind;
 }
 
 /** Whether two names, of different topologies, are of faces of one kind in one place. */

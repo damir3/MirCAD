@@ -34,6 +34,11 @@ pub struct MirrorStep {
     pub operation: MirrorOperation,
     #[serde(default)]
     pub target: Option<BodyId>,
+    /// Whether the copies name their faces after the faces they are copies of (see
+    /// `ModelBody::name_copied`). Operations of older files do not: they name them by number, and
+    /// later operations of those files hold such names.
+    #[serde(default)]
+    pub source_names: bool,
 }
 
 pub(crate) fn reflection_matrix(origin: Vec3, normal: Vec3) -> Result<Matrix, String> {

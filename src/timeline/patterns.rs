@@ -108,6 +108,7 @@ impl Part {
         operation: Operation,
         target: Option<BodyId>,
         transforms: CopyTransforms<'_>,
+        source_names: bool,
     ) -> Result<MirrorResult, String> {
         if bodies.is_empty() {
             return Err("Select at least one body to pattern.".into());
@@ -120,7 +121,11 @@ impl Part {
         if let CopyTransforms::Mirror(matrix) = transforms {
             let mut mirrored = Vec::with_capacity(bodies.len());
             for (index, &id) in bodies.iter().enumerate() {
-                mirrored.push((id, self.body(id)?.mirror_body(step_id, index, matrix)?));
+                mirrored.push((
+                    id,
+                    self.body(id)?
+                        .mirror_body(step_id, index, matrix, source_names)?,
+                ));
             }
             return self.apply_boolean_copies(
                 step_id,
@@ -136,7 +141,8 @@ impl Part {
         for matrix in transforms {
             for &body_id in bodies {
                 let source = self.body(body_id)?;
-                let moved = source.move_body(step_id, Some(copy_index), matrix, true)?;
+                let moved =
+                    source.move_body(step_id, Some(copy_index), matrix, true, source_names)?;
                 copies.push((body_id, moved));
                 copy_index += 1;
             }
@@ -172,6 +178,7 @@ impl Part {
             step.operation,
             step.target,
             CopyTransforms::Pattern(&transforms),
+            step.source_names,
         )
     }
 
@@ -185,11 +192,17 @@ impl Part {
         operation: Operation,
         target: Option<BodyId>,
         transforms: CopyTransforms<'_>,
+        source_names: bool,
     ) -> Result<MirrorResult, String> {
         match object {
-            PatternObject::Bodies => {
-                self.apply_body_pattern_transforms(step_id, bodies, operation, target, transforms)
-            }
+            PatternObject::Bodies => self.apply_body_pattern_transforms(
+                step_id,
+                bodies,
+                operation,
+                target,
+                transforms,
+                source_names,
+            ),
             PatternObject::Faces => {
                 if faces.is_empty() {
                     return Err("Select faces to pattern.".into());
@@ -300,6 +313,7 @@ impl Part {
                         Operation::New,
                         None,
                         transforms,
+                        source_names,
                     )?;
                     updated.extend(body_result.updated);
                     created.extend(body_result.created);
@@ -332,6 +346,7 @@ impl Part {
             step.operation,
             step.target,
             CopyTransforms::Pattern(&transforms),
+            step.source_names,
         )
     }
 
@@ -578,6 +593,7 @@ impl Part {
             step.operation,
             step.target,
             CopyTransforms::Pattern(&transforms),
+            step.source_names,
         )
     }
 }

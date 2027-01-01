@@ -13,7 +13,7 @@ import {
 	type PatternAxis, type PatternDirection, type PatternObject,
 	type Point3, type RectangularPatternStep,
 } from './modelProtocol';
-import type { Feature, RectangularPatternFeature } from './project';
+import { withCopyNames, type Feature, type RectangularPatternFeature } from './project';
 import { VIEWPORT_STYLES } from './styles';
 import type { TransformGizmoState } from './transformGizmo';
 import type { PatternAxisPick, PatternCheckboxItem } from './viewport';
@@ -780,7 +780,7 @@ export class RectangularPatternController {
 		const operation = (edit.object === 'bodies' ? this.patternOperation.value : 'new') as Operation;
 		const target = edit.object === 'bodies' && operation !== 'new' && !this.patternTargetRow.hidden && this.patternTarget.value
 			? Number(this.patternTarget.value) : null;
-		const step: RectangularPatternStep = {
+		const step = withCopyNames<RectangularPatternStep>({
 			kind: 'rectangular_pattern',
 			id: previous?.id ?? this.workspace.newId(),
 			object: edit.object,
@@ -799,7 +799,7 @@ export class RectangularPatternController {
 			suppressedIndices,
 			operation,
 			...(target !== null ? { target } : {}),
-		};
+		}, previous);
 		const updated: Feature = { ...step, name: previous?.name, suppressed: previous?.suppressed };
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = !previous

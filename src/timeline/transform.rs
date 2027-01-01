@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use solidcore_ops::BooleanOp;
 use solidcore_ops::boolean::boolean;
-use solidcore_ops::history::FaceOrigin;
+use solidcore_ops::history::{FaceOrigin, History};
 use solidcore_ops::prism::EXTRUDE_TOLERANCE;
 use solidcore_record::{Plane, Vec3};
 
@@ -23,11 +23,11 @@ use super::axes::{
 use super::combine::split_body_id;
 use super::math::{cross, dot, unit};
 use super::naming::{
-    carried_borders, clear_ambiguous_faces, oriented_face, reference_topology_edges,
+    carried_borders, clear_ambiguous_faces, copied_role, oriented_face, reference_topology_edges,
     reference_topology_faces, surface_plane, topology_signature,
 };
 use super::steps::{DatumPlane, FaceKey, Operation};
-use super::{BodyId, MISSING_MIRROR_PLANE, MirrorResult, ModelBody, Part};
+use super::{BodyId, MISSING_MIRROR_PLANE, MirrorResult, ModelBody, NamedFace, Part};
 
 #[derive(Clone, Copy)]
 pub(super) enum CopyTransforms<'a> {
@@ -61,7 +61,13 @@ impl Part {
         for (index, &body_id) in step.bodies.iter().enumerate() {
             let source = self.body(body_id)?;
             let copy_index = step.create_copy.then_some(index);
-            results.push(source.move_body(step.id, copy_index, &matrix, moving)?);
+            results.push(source.move_body(
+                step.id,
+                copy_index,
+                &matrix,
+                moving,
+                step.source_names,
+            )?);
         }
         Ok(results)
     }
@@ -134,6 +140,7 @@ impl Part {
             step.operation,
             step.target,
             CopyTransforms::Mirror(&matrix),
+            step.source_names,
         )
     }
 
@@ -332,13 +339,68 @@ impl Part {
     }
 }
 
+/// The lists of names a copy is given, by face.
+struct CopiedNames<'a> {
+    faces: &'a mut [Option<NamedFace>],
+    axes: &'a mut [Option<FaceAxis>],
+    edge_faces: &'a mut [Option<FaceKey>],
+    sources: &'a mut [Option<FaceKey>],
+}
+
 impl ModelBody {
+    /// Names the faces of `copy`, a `copy:<c>` or `mirror:<c>` that `feature` made of this body,
+    /// after the faces they are copies of: `<copy>:of:<feature>:<role>`.
+    ///
+    /// The kernel may list the faces of one shape in another order when its sizes change, even by
+    /// rounding: it sews an extrusion together from the vertex that comes first along a line, and
+    /// two of them may be level there. So a face's number in the copy does not stay its own, while
+    /// the name of its source does. A face whose source only the topology names keeps its number.
+    fn name_copied(&self, feature: u32, copy: &str, history: &History, names: CopiedNames) {
+        let (keys, named) = self.face_names();
+        let after = |source: &FaceKey| FaceKey {
+            feature,
+            role: copied_role(copy, source),
+            place: Default::default(),
+        };
+        for (index, entry) in history.faces.iter().enumerate() {
+            let [FaceOrigin::Face(source)] = entry.origins.as_slice() else {
+                continue;
+            };
+            let source = *source;
+            if let (None, Some(axis), Some(old)) = (
+                &names.faces[index],
+                &mut names.axes[index],
+                &self.face_axes[source],
+            ) {
+                axis.key = after(&old.key);
+            }
+            let Some(key) = keys[source]
+                .as_ref()
+                .filter(|key| self.topology_faces[source].as_ref() != Some(*key))
+                .map(after)
+            else {
+                continue;
+            };
+            if let Some(face) = &mut names.faces[index] {
+                face.key = key.clone();
+                names.axes[index] = Some(FaceAxis::from(&*face));
+            } else if named[source] {
+                let list = match self.edge_faces[source] {
+                    Some(_) => &mut *names.edge_faces,
+                    None => &mut *names.sources,
+                };
+                list[index] = Some(key);
+            }
+        }
+    }
+
     pub(super) fn move_body(
         &self,
         feature: u32,
         copy_index: Option<usize>,
         matrix: &solidcore_ops::affine::Matrix,
         apply_transform: bool,
+        source_names: bool,
     ) -> Result<Self, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read move target"))?;
@@ -470,6 +532,19 @@ impl ModelBody {
             piece_faces.push(piece);
         }
 
+        if let (Some(c), true) = (copy_index, source_names) {
+            self.name_copied(
+                feature,
+                &format!("copy:{c}"),
+                &history,
+                CopiedNames {
+                    faces: &mut faces,
+                    axes: &mut face_axes,
+                    edge_faces: &mut edge_faces,
+                    sources: &mut face_sources,
+                },
+            );
+        }
         clear_ambiguous_faces(&mut faces);
         clear_ambiguous_axes(&mut face_axes);
         populate_axis_boundaries(&record, &mut face_axes);
@@ -635,6 +710,7 @@ impl ModelBody {
         feature: u32,
         copy_index: usize,
         matrix: &solidcore_ops::affine::Matrix,
+        source_names: bool,
     ) -> Result<Self, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read mirror target"))?;
@@ -657,8 +733,8 @@ impl ModelBody {
 
         let mut faces = Vec::with_capacity(record.faces.len());
         let mut face_axes = Vec::with_capacity(record.faces.len());
-        let edge_faces = vec![None; record.faces.len()];
-        let face_sources = vec![None; record.faces.len()];
+        let mut edge_faces = vec![None; record.faces.len()];
+        let mut face_sources = vec![None; record.faces.len()];
         let piece_faces = vec![None; record.faces.len()];
 
         for (index, face) in record.faces.iter().enumerate() {
@@ -720,6 +796,19 @@ impl ModelBody {
             face_axes.push(axis);
         }
 
+        if source_names {
+            self.name_copied(
+                feature,
+                &format!("mirror:{copy_index}"),
+                &history,
+                CopiedNames {
+                    faces: &mut faces,
+                    axes: &mut face_axes,
+                    edge_faces: &mut edge_faces,
+                    sources: &mut face_sources,
+                },
+            );
+        }
         clear_ambiguous_faces(&mut faces);
         clear_ambiguous_axes(&mut face_axes);
         populate_axis_boundaries(&record, &mut face_axes);

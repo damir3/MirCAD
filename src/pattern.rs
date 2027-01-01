@@ -98,6 +98,11 @@ pub struct RectangularPatternStep {
     pub operation: Operation,
     #[serde(default)]
     pub target: Option<BodyId>,
+    /// Whether the copies name their faces after the faces they are copies of (see
+    /// `ModelBody::name_copied`). Operations of older files do not: they name them by number, and
+    /// later operations of those files hold such names.
+    #[serde(default)]
+    pub source_names: bool,
 }
 
 fn default_direction() -> PatternDirection {
@@ -201,6 +206,11 @@ pub struct CircularPatternStep {
     pub operation: Operation,
     #[serde(default)]
     pub target: Option<BodyId>,
+    /// Whether the copies name their faces after the faces they are copies of (see
+    /// `ModelBody::name_copied`). Operations of older files do not: they name them by number, and
+    /// later operations of those files hold such names.
+    #[serde(default)]
+    pub source_names: bool,
 }
 
 fn default_circular_distribution() -> CircularDistribution {
@@ -416,6 +426,11 @@ pub struct PathPatternStep {
     pub operation: Operation,
     #[serde(default)]
     pub target: Option<BodyId>,
+    /// Whether the copies name their faces after the faces they are copies of (see
+    /// `ModelBody::name_copied`). Operations of older files do not: they name them by number, and
+    /// later operations of those files hold such names.
+    #[serde(default)]
+    pub source_names: bool,
 }
 
 fn default_true() -> bool {

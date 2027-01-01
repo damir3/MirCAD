@@ -39,6 +39,7 @@ fn rectangular_pattern_bodies_grid_symmetric_suppression_and_zero_spacing() {
         suppressed_indices: vec![],
         operation: Operation::New,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![base, pat_1d]).unwrap();
     // Original + 2 copies = 3 bodies total.
@@ -77,6 +78,7 @@ fn rectangular_pattern_bodies_grid_symmetric_suppression_and_zero_spacing() {
         suppressed_indices: vec![2 * 1000 + 1], // suppress (i=2, j=1) => (-15, +20)
         operation: Operation::New,
         target: None,
+        source_names: false,
     });
     let part2 = Part::build(vec![base2, pat_2d]).unwrap();
     assert_eq!(part2.bodies.len(), 5);
@@ -113,6 +115,7 @@ fn rectangular_pattern_bodies_join_cut_and_intersect() {
         suppressed_indices: vec![],
         operation: Operation::Join,
         target: Some(1),
+        source_names: false,
     });
     let joined = Part::build(vec![brick, pat_join]).unwrap();
     assert_eq!(joined.bodies.len(), 1);
@@ -149,6 +152,7 @@ fn rectangular_pattern_bodies_join_cut_and_intersect() {
                 suppressed_indices: vec![],
                 operation,
                 target: Some(1),
+                source_names: false,
             }),
         ])
         .unwrap()
@@ -194,6 +198,7 @@ fn rectangular_pattern_bodies_join_cut_and_intersect() {
             suppressed_indices: vec![],
             operation: Operation::Join,
             target: Some(1),
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -249,6 +254,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -358,6 +364,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -392,6 +399,7 @@ fn circular_pattern_bodies_full_partial_symmetric_and_suppression() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -427,6 +435,7 @@ fn circular_pattern_bodies_full_partial_symmetric_and_suppression() {
             suppressed_indices: vec![2],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -534,6 +543,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
             },
             operation: Operation::New,
             target: None,
+            source_names: false,
         }));
     }
     verify_two_holes(Step::RectangularPattern(
@@ -570,6 +580,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
         suppressed_indices: vec![],
         operation: Operation::New,
         target: None,
+        source_names: false,
     }));
 
     let patterned = Part::build(vec![
@@ -592,6 +603,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -674,6 +686,7 @@ fn circular_pattern_boolean_operations_include_origin_on_separate_target() {
                 suppressed_indices: vec![],
                 operation,
                 target: Some(1),
+                source_names: false,
             }),
         ])
         .unwrap()
@@ -790,6 +803,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -827,6 +841,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -864,6 +879,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![1],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -913,6 +929,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -976,6 +993,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -1008,6 +1026,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::Cut,
             target: Some(1),
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -1037,6 +1056,7 @@ fn path_pattern_open_closed_orientation_start_and_booleans() {
             suppressed_indices: vec![],
             operation: Operation::New,
             target: None,
+            source_names: false,
         }),
     ])
     .unwrap();

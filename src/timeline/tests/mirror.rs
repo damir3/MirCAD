@@ -25,6 +25,7 @@ fn mirror_new_body_across_datum_plane() {
         },
         operation: MirrorOperation::New,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![base, mirror]).unwrap();
     assert_eq!(part.bodies.len(), 2);
@@ -77,6 +78,7 @@ fn mirror_join_across_own_planar_face() {
         },
         operation: MirrorOperation::Join,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![base2, mirror]).unwrap();
     assert_eq!(part.bodies.len(), 1);
@@ -107,6 +109,7 @@ fn mirror_multiple_bodies_across_custom_plane() {
         },
         operation: MirrorOperation::New,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![b1, b2, mirror]).unwrap();
     assert_eq!(part.bodies.len(), 4);
@@ -130,6 +133,7 @@ fn mirror_join_non_touching_errors_and_touching_other_body_joins() {
         },
         operation: MirrorOperation::Join,
         target: None,
+        source_names: false,
     });
     let err = Part::build(vec![b1, fail]).err().expect("should fail");
     assert!(err.contains("does not touch"), "unexpected error: {err}");
@@ -169,6 +173,7 @@ fn mirror_join_non_touching_errors_and_touching_other_body_joins() {
         },
         operation: MirrorOperation::Join,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![plate, lug, mirror]).unwrap();
     assert_eq!(part.bodies.len(), 2);
@@ -199,6 +204,7 @@ fn mirror_curved_body_and_overlapping_join() {
         },
         operation: MirrorOperation::New,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![base, mirror_new]).unwrap();
     let copy = part.body(2).unwrap();
@@ -220,6 +226,7 @@ fn mirror_curved_body_and_overlapping_join() {
         },
         operation: MirrorOperation::Join,
         target: None,
+        source_names: false,
     });
     let part = Part::build(vec![overlapping, mirror_join]).unwrap();
     assert_eq!(part.bodies.len(), 1);
@@ -244,6 +251,7 @@ fn mirror_cut_and_intersect_operations() {
         },
         operation: MirrorOperation::Cut,
         target: None,
+        source_names: false,
     });
     let cut_part = Part::build(vec![base_cut, mirror_cut]).unwrap();
     assert_eq!(cut_part.bodies.len(), 1);
@@ -265,6 +273,7 @@ fn mirror_cut_and_intersect_operations() {
         },
         operation: MirrorOperation::Intersect,
         target: None,
+        source_names: false,
     });
     let int_part = Part::build(vec![base_int, mirror_int]).unwrap();
     assert_eq!(int_part.bodies.len(), 1);
@@ -298,6 +307,7 @@ fn mirror_cut_and_intersect_operations() {
             },
             operation: MirrorOperation::Cut,
             target: Some(1),
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -321,6 +331,7 @@ fn mirror_cut_and_intersect_operations() {
             },
             operation: MirrorOperation::Cut,
             target: Some(1),
+            source_names: false,
         }),
     ])
     .err()
@@ -350,6 +361,7 @@ fn mirror_feature_copies_keep_body_ids_and_reject_partial_references() {
             },
             operation: Operation::New,
             target: None,
+            source_names: false,
         })
     };
     let result = mirror(vec![1, 2]).unwrap();

@@ -13,7 +13,7 @@ import {
 	type CircularPatternStep, type EdgePick,
 	type ModelResult, type Operation, type Point3,
 } from './modelProtocol';
-import type { CircularPatternFeature, Feature } from './project';
+import { withCopyNames, type CircularPatternFeature, type Feature } from './project';
 import type { CircularAxisPick, PatternCheckboxItem } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -808,7 +808,7 @@ export class CircularPatternController {
 		const operation = (edit.object === 'bodies' ? this.operationSelect.value : 'new') as Operation;
 		const target = edit.object === 'bodies' && operation !== 'new' && !this.targetRow.hidden && this.targetSelect.value
 			? Number(this.targetSelect.value) : null;
-		const step: CircularPatternStep = {
+		const step = withCopyNames<CircularPatternStep>({
 			kind: 'circular_pattern',
 			id: previous?.id ?? this.workspace.newId(),
 			object: edit.object,
@@ -823,7 +823,7 @@ export class CircularPatternController {
 			suppressedIndices,
 			operation,
 			...(target !== null ? { target } : {}),
-		};
+		}, previous);
 		const updated: Feature = { ...step, name: previous?.name, suppressed: previous?.suppressed };
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = !previous

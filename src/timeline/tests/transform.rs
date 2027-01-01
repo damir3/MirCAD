@@ -66,6 +66,7 @@ fn move_copy_body_translate_rotate_and_copy() {
             rotation: [0.0, 0.0, 90.0],
             create_copy: false,
             matrix: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -91,6 +92,7 @@ fn move_copy_body_translate_rotate_and_copy() {
             rotation: [0.0, 0.0, 0.0],
             create_copy: true,
             matrix: None,
+            source_names: false,
         }),
     ])
     .unwrap();
@@ -171,6 +173,7 @@ fn move_body_by_rigid_matrix_keeps_names_and_allows_no_motion() {
             rotation: [0.0; 3],
             create_copy,
             matrix: Some(matrix),
+            source_names: false,
         })
     };
     let build = |object: MoveObject, matrix: [f64; 16], create_copy: bool| {
@@ -363,6 +366,7 @@ fn move_copy_face_translate_and_tilt() {
             rotation: [45.0, 0.0, 0.0],
             create_copy: false,
             matrix: None,
+            source_names: false,
         }),
     ])
     .unwrap();

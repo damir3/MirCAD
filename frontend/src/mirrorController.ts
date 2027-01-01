@@ -6,7 +6,7 @@ import { copiesConstruction, initialPatternSelection, patternObjectControl, spli
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import { datumFrame, faceIndices, mirrorStep } from './modelInputs';
 import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
-import type { MirrorFeature } from './project';
+import { withCopyNames, type MirrorFeature } from './project';
 import { type PlanePickTarget } from './viewport';
 import { button, element, segmented, select } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -304,7 +304,7 @@ export class MirrorController {
 		const target = showTarget && this.mirrorTarget.value ? Number(this.mirrorTarget.value) : null;
 		const canPreview = ready && !missingObject && !missingPlane && count > 0 && plane !== undefined && (!showTarget || target !== null);
 
-		this.syncPreview(canPreview && edit.object !== 'construction' ? {
+		this.syncPreview(canPreview && edit.object !== 'construction' ? withCopyNames<MirrorStep>({
 			kind: 'mirror',
 			id: edit.feature?.id ?? this.workspace.newId(),
 			object: edit.object,
@@ -314,7 +314,7 @@ export class MirrorController {
 			plane,
 			operation,
 			...(target !== null ? { target } : {}),
-		} : undefined);
+		}, edit.feature) : undefined);
 
 		const copies: typeof this.constructionPreview = [];
 		if (canPreview && isConstruction) {

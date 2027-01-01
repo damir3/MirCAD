@@ -7,7 +7,7 @@ import { type Expressions } from './parameters';
 import type { BodyPick, FacePick, ModelResult, MoveObject, MoveStep, MoveType,
 	Point3 } from './modelProtocol';
 import { hasMoveMotion, sameFacePick, validMoveVector } from './modelProtocol';
-import type { MoveFeature } from './project';
+import { withCopyNames, type MoveFeature } from './project';
 import { type TransformGizmoState } from './viewport';
 import { button, input, segmented, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -644,7 +644,7 @@ export class MoveController {
 		if (!valid) return;
 		const previous = edit.feature;
 		const createCopy = edit.object === 'bodies' && this.moveCopy.checked;
-		const step: MoveStep = {
+		const step = withCopyNames<MoveStep>({
 			kind: 'move',
 			id: previous?.id ?? this.workspace.newId(),
 			object: edit.object,
@@ -654,7 +654,7 @@ export class MoveController {
 			translation: [...translation],
 			rotation: [...rotation],
 			createCopy,
-		};
+		}, previous);
 		const updated: MoveFeature & { expressions?: Expressions } = {
 			...step,
 			moveType: edit.moveType,
