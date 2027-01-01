@@ -1,5 +1,6 @@
+import { bodyGeometry, useStepColors } from './bodyGeometry';
 import {
-	Box3, BufferAttribute, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
+	Box3, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
 	type Material, Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, type Plane, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -251,7 +252,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const threads = body.threads?.length ? body.threads : undefined;
 		if (!spec && !threads) return defaultMaterials[highlight];
 		const materials = threads ? body.threadMaterials : customMaterials;
-		const key = `${highlight}:${JSON.stringify(spec)}`;
+		const painted = highlight === 'none' && useStepColors(body.surface, spec);
+		const key = `${highlight}:${painted}:${JSON.stringify(spec)}`;
 		let material = materials.get(key);
 		if (!material) {
 			if (spec?.texture) {
@@ -265,6 +267,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				material = baseMaterial.clone();
 			}
 			if (spec) applySpec(material, spec);
+			if (painted) {
+				material.vertexColors = true;
+				material.color.set(0xffffff);
+			}
 			if (highlight !== 'none') {
 				const selected = defaultMaterials.selected;
 				material.color.copy(selected.color);
@@ -284,12 +290,9 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		let entry = geometries.get(build);
 		if (entry) return entry;
 		const bounds = new Box3();
-		const bodies = build.bodies.flatMap(({ id, kind, openEdges, mesh, threads }): BodyGeometry[] => {
+		const bodies = build.bodies.flatMap(({ id, kind, openEdges, mesh, threads, stepPaint }): BodyGeometry[] => {
 			if (!mesh) return [];
-			const surface = new BufferGeometry();
-			surface.setAttribute('position', new BufferAttribute(mesh.positions, 3));
-			surface.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
-			surface.setIndex(new BufferAttribute(mesh.indices, 1));
+			const surface = bodyGeometry(mesh, stepPaint);
 			surface.computeBoundingBox();
 			surface.computeBoundingSphere();
 			if (surface.boundingBox) bounds.union(surface.boundingBox);

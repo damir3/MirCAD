@@ -747,6 +747,7 @@ pub(super) fn gathered(sources: &[&ModelBody]) -> Result<(ModelBody, Vec<usize>)
             .collect()
     }
     let mut whole = ModelBody {
+        step_paint: None,
         id: sources[0].id,
         kind: BodyKind::Surface,
         faces: of(sources, &faces, |body| &body.faces),

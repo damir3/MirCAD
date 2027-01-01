@@ -54,6 +54,8 @@ export interface ReadDocument {
 	document: MircadDocumentFile;
 	name?: string;
 	imported: boolean;
+	/** What of the file could not be read, for the user. */
+	warnings?: string[];
 }
 
 interface DocumentFiles {
@@ -77,6 +79,8 @@ interface DocumentWorkspace {
 	opened(source: OpenSource, sketches: readonly { id: number; state: SketchState }[]): void;
 	created(): void;
 	show(message: string, error?: boolean): void;
+	/** Tell the user what of a file could not be read. */
+	warn(fileName: string, warnings: readonly string[]): void;
 }
 
 const untitledName = 'Untitled';
@@ -240,7 +244,7 @@ export class DocumentController {
 	/** Open a file in place of the document. Shows why it could not. `read` is that of `openFile`. */
 	async open(file: File, read?: () => Promise<ReadDocument | undefined>): Promise<void> {
 		try {
-			await this.openFile(file, { read });
+			await this.openFile(file, { read, warned: warnings => this.workspace.warn(file.name, warnings) });
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
@@ -250,16 +254,17 @@ export class DocumentController {
 	 * Open a file in place of the document. Returns whether it began; it completes later. Fails when the
 	 * file cannot be read. `asking` is called before the user is asked about unsaved changes, and `action`
 	 * says to them what comes after. Nothing is opened once `signal` aborts. `read` makes a document
-	 * of a file of another kind, or none when the user gives it up.
+	 * of a file of another kind, or none when the user gives it up. `warned` gets what of the file
+	 * could not be read, if anything, once it opens.
 	 */
-	async openFile(file: File, { asking, action = 'opening another document', signal, read = () => this.readFile(file) }: {
-		asking?(): void; action?: string; signal?: AbortSignal; read?(): Promise<ReadDocument | undefined>;
+	async openFile(file: File, { asking, action = 'opening another document', signal, read = () => this.readFile(file), warned }: {
+		asking?(): void; action?: string; signal?: AbortSignal; read?(): Promise<ReadDocument | undefined>; warned?(warnings: readonly string[]): void;
 	} = {}): Promise<boolean> {
 		if (!this.workspace.editorReady() || this.isOpening || this.saving) return false;
 		const current = this.current;
 		const contents = await read();
 		if (!contents) return false;
-		const { document, name, imported } = contents;
+		const { document, name, imported, warnings } = contents;
 		if (signal?.aborted || this.current !== current || this.isOpening || this.saving) return false;
 		if (this.history.dirty) asking?.();
 		if (!(await this.confirmUnsavedChanges(action))) return false;
@@ -269,6 +274,7 @@ export class DocumentController {
 		const part = activePartRecord({ ...document, parts });
 		this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
 			{ parts, activePart: document.activePart }, document.assembly, undefined, document);
+		if (warnings?.length) warned?.(warnings);
 		return true;
 	}
 
@@ -283,26 +289,28 @@ export class DocumentController {
 	 */
 	async readFile(file: File): Promise<ReadDocument> {
 		const imported = stepExtension.test(file.name);
-		const document: MircadDocumentFile = imported
-			? await this.readStepDocument(file)
+		const step = imported ? await this.readStep(file, false) : undefined;
+		const document: MircadDocumentFile = step
+			? stepDocument(step, fileBaseName(file.name, stepExtension).trim())
 			: await readDocumentFile(await file.arrayBuffer());
 		const name = document.nameFromFile ? fileBaseName(file.name, stepExtension).trim().slice(0, partNameLimit) : '';
-		return { document, imported, ...name ? { name } : {} };
+		return { document, imported, ...name ? { name } : {}, ...step?.warnings ? { warnings: step.warnings } : {} };
 	}
 
-	private async readStepDocument(file: File): Promise<MircadDocumentFile> {
-		return stepDocument(await this.readStep(file, false), fileBaseName(file.name, stepExtension).trim());
+	/** Tell the user what of a file could not be read, if anything. */
+	warn(file: File, warnings: readonly string[] = []): void {
+		if (warnings.length) this.workspace.warn(file.name, warnings);
 	}
 
 	/**
 	 * A STEP file's bodies to add to the active part. An assembly's come placed in its world
-	 * frame, as one part's.
+	 * frame, as one part's. `warnings` tell what of the file could not be read.
 	 */
-	async readStepBodies(file: File): Promise<ImportedStepBody[]> {
+	async readStepBodies(file: File): Promise<{ bodies: ImportedStepBody[]; warnings: string[] }> {
 		if (!stepExtension.test(file.name)) throw new Error('Import adds the bodies of a STEP file (.step or .stp).');
-		const { bodies } = await this.readStep(file, true);
+		const { bodies, warnings = [] } = await this.readStep(file, true);
 		if (!bodies.length) throw new Error(`${file.name} has no solids to import.`);
-		return bodies;
+		return { bodies, warnings };
 	}
 
 	private async readStep(file: File, flat: boolean): Promise<ImportedStep> {

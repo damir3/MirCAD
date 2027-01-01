@@ -18,18 +18,29 @@ use solidcore_step::{p21, topology};
 use crate::model::{at, enable_kernel_fixes};
 use crate::timeline::{ModelBody, surface_parts};
 
+mod materials;
 pub(crate) struct ImportedBody {
+    pub material: Option<materials::Material>,
+    pub paint: Option<envelope::Paint>,
     pub name: String,
     pub record: Brep,
 }
 
 pub(crate) fn encode_record(solid: Brep) -> Result<Vec<u8>, String> {
+    encode_painted_record(solid, None, None)
+}
+
+pub(crate) fn encode_painted_record(
+    solid: Brep,
+    color: Option<[f32; 3]>,
+    paint: Option<envelope::Paint>,
+) -> Result<Vec<u8>, String> {
     native::encode(&native::Saved {
         solid,
         metadata: envelope::Metadata {
             version: envelope::VERSION,
-            color: None,
-            paint: None,
+            color,
+            paint,
             boundaries: None,
             face_sources: None,
             history: None,
@@ -95,16 +106,60 @@ impl<'a> Progress<'a> {
 
 /// The solids, the open surfaces and the product structure of a STEP file.
 struct StepFile {
+    materials: materials::Materials,
     solids: HashMap<u64, topology::Solid>,
     structure: ProductStructure,
+    /// What could not be read.
+    warnings: Vec<String>,
 }
 
+fn body_label(id: u64, name: &str) -> String {
+    if name.trim().is_empty() {
+        format!("body #{id}")
+    } else {
+        format!("body #{id} ({name})")
+    }
+}
+
+/// What came of a STEP file, and what of it could not be read, for the user.
+pub(crate) struct StepRead<T> {
+    pub contents: T,
+    pub warnings: Vec<String>,
+}
+
+/// Parse a file, without the records that are damaged where they are few.
+fn parse(contents: &str, warnings: &mut Vec<String>) -> Result<p21::Exchange, String> {
+    let exchange = match p21::parse(contents) {
+        Ok(exchange) => exchange,
+        Err(error) => {
+            let Ok((exchange, lost)) =
+                p21::parse_recovering(contents, None, contents.len(), usize::MAX)
+            else {
+                return Err(error).map_err(at("Read STEP"));
+            };
+            if let Some(first) = lost.unreadable.first() {
+                warnings.push(format!(
+                    "Damaged STEP records left out: {}. The first is #{} on line {}: {}",
+                    lost.unreadable_total, first.record, first.line, first.reason
+                ));
+            }
+            exchange
+        }
+    };
+    if let Some(id) = exchange.duplicates.first() {
+        warnings.push(format!(
+            "STEP entities defined more than once: {}, such as #{id}. Their first definitions are used.",
+            exchange.duplicates.len()
+        ));
+    }
+    Ok(exchange)
+}
+
+/// Read everything that can be read. What cannot is left out with a warning.
 fn read_file(contents: &str, progress: &Progress) -> Result<StepFile, String> {
     enable_kernel_fixes();
-    let exchange = p21::parse(contents).map_err(at("Read STEP"))?;
-    if let Some(id) = exchange.duplicates.first() {
-        return Err(format!("STEP defines entity #{id} more than once."));
-    }
+    let mut warnings = Vec::new();
+    let mut exchange = parse(contents, &mut warnings)?;
     let faces = exchange
         .entities
         .values()
@@ -115,34 +170,65 @@ fn read_file(contents: &str, progress: &Progress) -> Result<StepFile, String> {
         faces,
         done: AtomicUsize::new(0),
     };
-    let read = topology::read_solids_with(&exchange, &trims);
-    if let Some(failure) = read.failures.first() {
-        return Err(format!(
-            "Could not read STEP body #{}: {}",
-            failure.item, failure.message
+    let mut read = topology::read_solids_with(&exchange, &trims);
+    let structure = product::read(&exchange).unwrap_or_else(|error| {
+        warnings.push(format!(
+            "The STEP product structure could not be read, so bodies may be out of place: {error}"
+        ));
+        ProductStructure::default()
+    });
+    if !read.failures.is_empty() {
+        warnings.extend(repair::recover(
+            &mut exchange,
+            &structure,
+            &mut read,
+            &trims,
         ));
     }
-    let structure = product::read(&exchange).map_err(at("Read STEP product structure"))?;
     let solids = read
         .solids
         .into_iter()
         .map(|solid| (solid.item, solid))
         .collect();
-    Ok(StepFile { solids, structure })
+    let materials = materials::Materials::read(&mut exchange, &structure);
+    Ok(StepFile {
+        solids,
+        structure,
+        materials,
+        warnings,
+    })
 }
 
 /// One STEP body as a checked record, placed by `transform`: a solid, or each of the connected
 /// surfaces of an open one.
 fn imported_bodies(
     file: &StepFile,
-    entity: u64,
+    solid: &topology::Solid,
     transform: &Matrix4,
 ) -> Result<Vec<ImportedBody>, String> {
-    let solid = file
-        .solids
-        .get(&entity)
-        .ok_or_else(|| format!("Could not resolve STEP body #{entity}."))?;
-    let (body, _) = Body::from_record(&solid.brep, false).map_err(at("Build STEP body"))?;
+    let (material, colors) = file.materials.for_body(solid);
+    let mut kernel = crate::model::new_kernel();
+    let (brep, order) = if colors.is_empty() {
+        let body = solidcore_convert::brep::to_kernel_body(&mut kernel, &solid.brep, false)
+            .map_err(at("Build STEP body"))?;
+        (body, None)
+    } else {
+        // SolidCore's ordered conversion drops the entire order even if only
+        // edges changed. Take the IDs before healing, then do the same healing
+        // and shell ordering explicitly. Surviving faces keep their IDs.
+        use solidcore::topology::{
+            brep::{enclosing::put_enclosing_shells_first, p10::heal_made},
+            loopuse::notify_ref,
+        };
+        let (mut body, order) =
+            solidcore_convert::brep::to_kernel_enclosing_first(&mut kernel, &solid.brep, true)
+                .map_err(at("Build STEP body"))?;
+        heal_made(&mut kernel, &mut body, &notify_ref, false).map_err(at("Heal STEP body"))?;
+        put_enclosing_shells_first(&mut kernel, &mut body).map_err(at("Order STEP shells"))?;
+        body.refresh_cached_topology();
+        (body, Some(order))
+    };
+    let body = Body::from_kernel(brep);
     if *transform != IDENTITY {
         body.transform(transform).map_err(at("Place STEP body"))?;
     }
@@ -160,10 +246,14 @@ fn imported_bodies(
         }
         vec![body]
     };
+    let order = order.filter(|_| bodies.len() == 1);
     bodies
         .into_iter()
         .map(|body| {
-            let (record, _) = body.to_record().map_err(at("Record STEP body"))?;
+            let (record, output) = body.to_record().map_err(at("Record STEP body"))?;
+            let paint = order
+                .as_ref()
+                .and_then(|input| colors.paint(input, &output));
             // Check the same record the browser will replay before replacing its open document.
             ModelBody::from_import(1, &record)?
                 .solid
@@ -171,13 +261,18 @@ fn imported_bodies(
                 .map_err(at("Display STEP body"))?;
             Ok(ImportedBody {
                 name: solid.name.clone(),
+                material: material.clone(),
+                paint,
                 record,
             })
         })
         .collect()
 }
 
-pub(crate) fn read_step(contents: &str, progress: &Progress) -> Result<Vec<ImportedBody>, String> {
+pub(crate) fn read_step(
+    contents: &str,
+    progress: &Progress,
+) -> Result<StepRead<Vec<ImportedBody>>, String> {
     flat_bodies(&read_file(contents, progress)?, progress)
 }
 
@@ -193,11 +288,24 @@ pub(crate) enum StepDocument {
 pub(crate) fn read_step_document(
     contents: &str,
     progress: &Progress,
-) -> Result<StepDocument, String> {
-    let file = read_file(contents, progress)?;
-    Ok(match assembly_of(&file, progress)? {
-        Some(assembly) => StepDocument::Assembly(assembly),
-        None => StepDocument::Part(flat_bodies(&file, progress)?),
+) -> Result<StepRead<StepDocument>, String> {
+    let mut file = read_file(contents, progress)?;
+    match assembly_of(&file, progress) {
+        Ok(Some(StepRead { contents, warnings })) => {
+            return Ok(StepRead {
+                contents: StepDocument::Assembly(contents),
+                warnings,
+            });
+        }
+        Ok(None) => {}
+        Err(error) => file.warnings.push(format!(
+            "The STEP assembly could not be read, so the file opens as one part: {error}"
+        )),
+    }
+    let StepRead { contents, warnings } = flat_bodies(&file, progress)?;
+    Ok(StepRead {
+        contents: StepDocument::Part(contents),
+        warnings,
     })
 }
 
@@ -211,6 +319,7 @@ struct Building<'a> {
     progress: &'a Progress<'a>,
     done: usize,
     total: usize,
+    warnings: Vec<String>,
 }
 
 impl<'a> Building<'a> {
@@ -225,6 +334,7 @@ impl<'a> Building<'a> {
             progress,
             done: 0,
             total,
+            warnings: file.warnings.clone(),
         }
     }
 
@@ -248,23 +358,60 @@ impl<'a> Building<'a> {
         })
     }
 
-    /// Every body of `placed`.
-    fn bodies(&mut self, placed: &[PlacedBody]) -> Result<Vec<ImportedBody>, String> {
+    /// Every body of `placed` that can be built, with a warning for each other.
+    fn bodies(&mut self, placed: &[PlacedBody]) -> Vec<ImportedBody> {
         let mut bodies = Vec::with_capacity(placed.len());
         for PlacedBody { entity, transform } in placed {
-            bodies.extend(imported_bodies(self.file, *entity, transform)?);
+            // A body that could not be read has its warning already.
+            if let Some(solid) = self.file.solids.get(entity) {
+                match imported_bodies(self.file, solid, transform) {
+                    Ok(built) => bodies.extend(built),
+                    Err(error) => {
+                        let warning = format!(
+                            "STEP {} was left out: {error}",
+                            body_label(*entity, &solid.name)
+                        );
+                        // Each use of a body in an assembly fails alike.
+                        if !self.warnings.contains(&warning) {
+                            self.warnings.push(warning);
+                        }
+                    }
+                }
+            }
             self.done += Self::cost(self.file, *entity);
             self.progress.built(self.done, self.total);
         }
-        Ok(bodies)
+        bodies
+    }
+}
+
+/// Why a file that has no body to show cannot be opened.
+fn nothing_read(warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        "The STEP file contains no supported bodies.".into()
+    } else {
+        format!("Could not read any STEP body. {}", warnings.join(" "))
     }
 }
 
 /// Every body of a file placed in its world frame.
-fn flat_bodies(file: &StepFile, progress: &Progress) -> Result<Vec<ImportedBody>, String> {
+fn flat_bodies(
+    file: &StepFile,
+    progress: &Progress,
+) -> Result<StepRead<Vec<ImportedBody>>, String> {
     let structure = &file.structure;
-    let mut placements = placed_bodies(structure).map_err(at("Place STEP bodies"))?;
-    if placements.is_empty() && structure.occurrences.is_empty() && structure.maps.is_empty() {
+    let (mut placements, misplaced) = match placed_bodies(structure) {
+        Ok(placements) => (placements, None),
+        Err(error) => (
+            Vec::new(),
+            Some(format!(
+                "The places of the STEP bodies could not be read, so each is at its own origin: {error}"
+            )),
+        ),
+    };
+    if misplaced.is_some()
+        || placements.is_empty() && structure.occurrences.is_empty() && structure.maps.is_empty()
+    {
         let mut entities = file.solids.keys().copied().collect::<Vec<_>>();
         entities.sort_unstable();
         placements.extend(entities.into_iter().map(|entity| PlacedBody {
@@ -272,15 +419,20 @@ fn flat_bodies(file: &StepFile, progress: &Progress) -> Result<Vec<ImportedBody>
             transform: IDENTITY,
         }));
     }
-    if placements.is_empty() {
-        return Err("The STEP file contains no supported bodies.".into());
-    }
     let mut building = Building::new(
         file,
         progress,
         placements.iter().map(|placement| &placement.entity),
     );
-    building.bodies(&placements)
+    building.warnings.extend(misplaced);
+    let bodies = building.bodies(&placements);
+    if bodies.is_empty() {
+        return Err(nothing_read(&building.warnings));
+    }
+    Ok(StepRead {
+        contents: bodies,
+        warnings: building.warnings,
+    })
 }
 
 /// A part of a STEP assembly: a product with bodies of its own, in its own frame.
@@ -297,14 +449,17 @@ pub(crate) struct StepAssembly {
 }
 
 #[cfg(test)]
-fn read_step_assembly(contents: &str) -> Result<Option<StepAssembly>, String> {
+fn read_step_assembly(contents: &str) -> Result<Option<StepRead<StepAssembly>>, String> {
     let progress = Progress::none();
     assembly_of(&read_file(contents, &progress)?, &progress)
 }
 
 /// The parts and components of a STEP assembly, or `None` for a file that is one part (or that
 /// places a part other than rigidly), which opens as one part.
-fn assembly_of(file: &StepFile, progress: &Progress) -> Result<Option<StepAssembly>, String> {
+fn assembly_of(
+    file: &StepFile,
+    progress: &Progress,
+) -> Result<Option<StepRead<StepAssembly>>, String> {
     let structure = &file.structure;
     if structure.occurrences.is_empty() {
         return Ok(None);
@@ -337,7 +492,10 @@ fn assembly_of(file: &StepFile, progress: &Progress) -> Result<Option<StepAssemb
             .flat_map(|(_, _, placed)| placed.iter().map(|body| &body.entity)),
     );
     for (index, definition, placed) in definitions {
-        let bodies = building.bodies(&placed)?;
+        let bodies = building.bodies(&placed);
+        if bodies.is_empty() {
+            continue;
+        }
         let name = structure
             .products
             .get(definition.product)
@@ -366,7 +524,10 @@ fn assembly_of(file: &StepFile, progress: &Progress) -> Result<Option<StepAssemb
             components.push((part, placed));
         }
     }
-    Ok((components.len() > 1).then_some(StepAssembly { parts, components }))
+    Ok((components.len() > 1).then_some(StepRead {
+        contents: StepAssembly { parts, components },
+        warnings: building.warnings,
+    }))
 }
 
 /// Whether a matrix only turns and moves.
@@ -471,6 +632,7 @@ fn frame(value: &Frame) -> Result<Matrix4, String> {
     }
 }
 
+mod repair;
 mod trims;
 
 struct KernelTrims<'a> {
@@ -532,6 +694,34 @@ mod tests {
     const HALF_CAP: &str = include_str!("../tests/assets/half-cap.step");
 
     #[test]
+    fn repaired_rim_keeps_the_colour_on_the_sphere() {
+        let styles = include_str!("../tests/assets/painted-cap.step")
+            .split_once("#60=")
+            .unwrap()
+            .1
+            .replace("#38);", "#31);")
+            .replace("#34);", "#28);");
+        let rim = include_str!("../tests/assets/double-rim.step")
+            .split_once("ENDSEC;\nEND-ISO-10303-21;")
+            .unwrap()
+            .0;
+        let source = format!("{rim}#60={styles}");
+        let read = read_step(&source, &Progress::none()).unwrap();
+        let [body] = read.contents.as_slice() else {
+            panic!("expected one hemisphere")
+        };
+        let base = body.material.as_ref().unwrap().rgb().unwrap();
+        assert_eq!(base, [0., 128. / 255., 0.]);
+        let faces = &body.paint.as_ref().unwrap().faces;
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].color, [1., 0.8, 0.]);
+        assert!(matches!(
+            body.record.faces[faces[0].face as usize].surface,
+            Surface::Sphere { .. }
+        ));
+    }
+
+    #[test]
     fn reading_reports_each_percent_it_reaches_once() {
         let percents = Mutex::new(Vec::new());
         let report = |percent| percents.lock().unwrap().push(percent);
@@ -552,7 +742,7 @@ mod tests {
     fn imports_a_spherical_cap_with_a_non_axial_circular_rim() {
         // Half of a radius-5 spherical cap above z = 4, with the sphere's axis along X.
         // Its semicircular rim has no closed-form trim on the sphere's NURBS form.
-        let bodies = read_step(HALF_CAP, &Progress::none()).unwrap();
+        let bodies = read_step(HALF_CAP, &Progress::none()).unwrap().contents;
         assert_eq!(bodies.len(), 1);
         let (body, _) = Body::from_record(&bodies[0].record, false).unwrap();
         assert!(body.is_manifold_solid().unwrap());
@@ -570,7 +760,7 @@ mod tests {
                 &format!("SPHERICAL_SURFACE('',#8,{radius})"),
             )
         };
-        let bodies = read_step(&off("5.01"), &Progress::none()).unwrap();
+        let bodies = read_step(&off("5.01"), &Progress::none()).unwrap().contents;
         let circles = bodies[0]
             .record
             .edges
@@ -579,8 +769,128 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(circles.len(), 2);
         assert!(circles.iter().all(|edge| edge.tolerance >= 0.01));
-        // No edge's tolerance holds a rim 2 mm off.
-        assert!(read_step(&off("7."), &Progress::none()).is_err());
+        // No edge's tolerance holds a rim 2 mm off: the sphere is left out.
+        let read = read_step(&off("7."), &Progress::none()).unwrap();
+        assert_eq!(read.warnings.len(), 1, "{:?}", read.warnings);
+        assert!(read.warnings[0].contains("open surface"));
+    }
+
+    /// Two boxes as an assembly in STEP, and the entity numbers of one kind in it.
+    fn two_boxes() -> String {
+        let records = [box_record(10.0), box_record(2.0)];
+        let part = |name: &str, record| ExportProduct {
+            part_number: String::new(),
+            revision: String::new(),
+            name: name.into(),
+            bodies: vec![ExportBody {
+                name: name.into(),
+                record,
+                color: None,
+                faces: vec![],
+                layer: String::new(),
+                material: None,
+            }],
+            children: vec![],
+        };
+        let tree = [
+            ExportProduct {
+                part_number: String::new(),
+                revision: String::new(),
+                name: "Both".into(),
+                bodies: vec![],
+                children: vec![
+                    (1, IDENTITY, "Plate".into()),
+                    (1, moved(0.0, 20.0, 0.0), "Plate 2".into()),
+                    (2, moved(30.0, 0.0, 0.0), "Pin".into()),
+                ],
+            },
+            part("Plate", &records[0]),
+            part("Pin", &records[1]),
+        ];
+        products(&tree, 0, &Header::default()).unwrap()
+    }
+
+    /// The file with the entity of the first `kind` damaged by `damage`.
+    fn damaged(text: &str, kind: &str, damage: impl Fn(&str) -> String) -> String {
+        let at = text.find(kind).unwrap();
+        let start = text[..at].rfind('#').unwrap();
+        let end = at + text[at..].find(';').unwrap() + 1;
+        format!(
+            "{}{}{}",
+            &text[..start],
+            damage(&text[start..end]),
+            &text[end..]
+        )
+    }
+
+    fn assembly_parts(text: &str) -> (Vec<(String, Vec<usize>)>, usize, Vec<String>) {
+        let read = read_step_assembly(text).unwrap().expect("an assembly");
+        let parts = read.contents.parts.iter().map(|part| {
+            let faces = part.bodies.iter().map(|body| body.record.faces.len());
+            (part.name.clone(), faces.collect())
+        });
+        (
+            parts.collect(),
+            read.contents.components.len(),
+            read.warnings,
+        )
+    }
+
+    #[test]
+    fn a_body_without_its_unreadable_face_comes_in_as_a_surface() {
+        // The face's surface is not in the file.
+        let text = damaged(&two_boxes(), "ADVANCED_FACE", |face| {
+            let (head, sense) = face.rsplit_once(',').unwrap();
+            let (head, _) = head.rsplit_once(',').unwrap();
+            format!("{head},#99999999,{sense}")
+        });
+        let (parts, components, warnings) = assembly_parts(&text);
+        assert_eq!(components, 3);
+        let mut faces = parts.iter().map(|(_, faces)| faces[0]).collect::<Vec<_>>();
+        faces.sort_unstable();
+        assert_eq!(faces, [5, 6]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("1 of its 6 faces"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_read_is_left_out_of_its_file() {
+        let text = damaged(&two_boxes(), "MANIFOLD_SOLID_BREP", |solid| {
+            let (head, _) = solid.rsplit_once(',').unwrap();
+            format!("{head},#99999999);")
+        });
+        let read = read_step(&text, &Progress::none()).unwrap();
+        assert!(matches!(read.contents.len(), 1 | 2));
+        assert_eq!(read.warnings.len(), 1, "{:?}", read.warnings);
+        assert!(read.warnings[0].contains("was left out"));
+        // With nothing left there is nothing to open.
+        let none = text.replace("MANIFOLD_SOLID_BREP('Pin'", "MANIFOLD_SOLID_BREP('Pin',$");
+        let none = none.replace(
+            "MANIFOLD_SOLID_BREP('Plate'",
+            "MANIFOLD_SOLID_BREP('Plate',$",
+        );
+        let error = read_step(&none, &Progress::none()).err().unwrap();
+        assert!(error.contains("Could not read any STEP body"), "{error}");
+    }
+
+    #[test]
+    fn damaged_and_repeated_records_do_not_stop_a_read() {
+        let whole = two_boxes();
+        // A record nobody needs, damaged, and the first point of the file given again.
+        let point = damaged(&whole, "CARTESIAN_POINT", |point| {
+            format!("{point}\n{point}")
+        });
+        let text = point.replacen(
+            "DATA;",
+            "DATA;\n#88888888=CARTESIAN_POINT('',(1.,%,0.));",
+            1,
+        );
+        let (parts, components, warnings) = assembly_parts(&text);
+        assert_eq!((parts.len(), components), (2, 3));
+        assert!(parts.iter().all(|(_, faces)| faces == &[6]), "{parts:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("#88888888"), "{warnings:?}");
+        assert!(warnings[1].contains("more than once"), "{warnings:?}");
     }
 
     #[test]
@@ -640,7 +950,9 @@ mod tests {
             sheet(serde_json::json!([line([30.0, 0.0], [32.0, 0.0])]), 2),
         ])
         .unwrap();
-        let bodies = read_step(&part.step().unwrap(), &Progress::none()).unwrap();
+        let bodies = read_step(&part.step().unwrap(), &Progress::none())
+            .unwrap()
+            .contents;
         assert_eq!(bodies.len(), 2);
         for (imported, area) in bodies.iter().zip([80.0, 10.0]) {
             let body = ModelBody::from_import(1, &imported.record).unwrap();
@@ -655,7 +967,8 @@ mod tests {
         let whole = part.step().unwrap();
         let together = join_surface_models(&whole);
         assert_ne!(together, whole);
-        assert_eq!(read_step(&together, &Progress::none()).unwrap().len(), 3);
+        let together = read_step(&together, &Progress::none()).unwrap();
+        assert_eq!(together.contents.len(), 3);
     }
 
     /// `contents` with the shell of its second surface model in the first one too.
@@ -726,7 +1039,8 @@ mod tests {
             &products(&tree, 0, &Header::default()).unwrap(),
             &Progress::none(),
         )
-        .unwrap();
+        .unwrap()
+        .contents;
         assert_eq!(imported.len(), 2);
         assert!(imported.iter().all(|body| body.name == "Plate"));
         let bounds: Vec<_> = imported
@@ -842,7 +1156,10 @@ mod tests {
             },
         ];
         let text = products(&tree, 0, &Header::default()).unwrap();
-        let assembly = read_step_assembly(&text).unwrap().expect("an assembly");
+        let assembly = read_step_assembly(&text)
+            .unwrap()
+            .expect("an assembly")
+            .contents;
         let names = assembly
             .parts
             .iter()

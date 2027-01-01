@@ -152,7 +152,14 @@ impl MirrorResult {
     }
 }
 
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct StepPaint {
+    pub base: [f32; 3],
+    pub paint: solidcore_record::brep::envelope::Paint,
+}
+
 pub struct ModelBody {
+    pub(crate) step_paint: Option<StepPaint>,
     pub id: BodyId,
     pub(crate) kind: BodyKind,
     pub solid: Solid,
@@ -333,7 +340,12 @@ impl Part {
                         let saved = solidcore_record::native::decode(record)
                             .map_err(at("Read imported solid"))?;
                         let body_id = split_body_id(id.into(), id, index);
-                        let body = ModelBody::import_as(body_id, id, &saved.solid, split)?;
+                        let mut body = ModelBody::import_as(body_id, id, &saved.solid, split)?;
+                        if let (Some(base), Some(paint)) =
+                            (saved.metadata.color, saved.metadata.paint)
+                        {
+                            body.step_paint = Some(StepPaint { base, paint });
+                        }
                         built();
                         Ok(body)
                     })

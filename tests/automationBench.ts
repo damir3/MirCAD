@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
+import { takeStep } from '../frontend/src/readStepBody';
 import initModel, { AssemblyBodies, import_step_document, import_step_native } from '../web/pkg/mircad_kernel.js';
 import { headlessSketcher } from '../integration/sketcher-headless';
 import { HeadlessDocument, type HeadlessKernel, type SketchSolver } from '../frontend/src/automation/headless';
@@ -97,17 +98,7 @@ const kernel: HeadlessKernel = {
 /** Reads a STEP file as the worker does. */
 async function importStep(contents: string, flat?: boolean): Promise<ImportedStep> {
 	await startKernel();
-	const read = (bodies: ReturnType<typeof import_step_native>) => bodies.map(body => {
-		const result = { name: body.name(), record: body.take_record() };
-		body.free();
-		return result;
-	});
-	if (flat) return { bodies: read(import_step_native(contents, noop)) };
-	const imported = import_step_document(contents, noop);
-	const layout = imported.layout();
-	const bodies = read(imported.take_bodies());
-	imported.free();
-	return { bodies, ...(layout ? { assembly: JSON.parse(layout) as ImportedStep['assembly'] } : {}) };
+	return takeStep((flat ? import_step_native : import_step_document)(contents, noop));
 }
 
 const sketcher: SketchSolver = headlessSketcher(async () => {

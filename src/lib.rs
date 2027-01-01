@@ -278,7 +278,13 @@ mod browser {
                 .to_record()
                 .map_err(model::at("Read body"))
                 .map_err(js_error)?;
-            step_import::encode_record(record).map_err(js_error)
+            match &body.step_paint {
+                Some(p) => {
+                    step_import::encode_painted_record(record, Some(p.base), Some(p.paint.clone()))
+                }
+                None => step_import::encode_record(record),
+            }
+            .map_err(js_error)
         }
 
         pub fn print_mesh(&self, id: BodyId) -> Result<PrintMesh, JsError> {
@@ -879,6 +885,8 @@ mod browser {
                 seam_edges: Option<&'a [usize]>,
                 /// Flat faces named by their sketch or as pieces of a face cut apart.
                 faces: Vec<Option<NamedFace>>,
+                #[serde(rename = "stepPaint", skip_serializing_if = "Option::is_none")]
+                step_paint: Option<&'a crate::timeline::StepPaint>,
                 #[serde(rename = "faceKeys")]
                 face_keys: Vec<Option<crate::FaceKey>>,
                 /// Each axis under its face's name, so a pick made from it names the face as
@@ -942,6 +950,7 @@ mod browser {
                         seam_edges: part.split_seam_edges.get(&body.id).map(Vec::as_slice),
                         faces,
                         face_keys,
+                        step_paint: body.step_paint.as_ref(),
                         face_axes,
                         threads: part.thread_guides(body.id),
                         flat: part.flat_patterns.get(&body.id),
@@ -1007,12 +1016,33 @@ mod browser {
 
     #[wasm_bindgen]
     pub struct ImportedNativeBody {
+        material: Option<String>,
         name: String,
         record: Vec<u8>,
     }
 
+    fn native(body: step_import::ImportedBody) -> Result<ImportedNativeBody, JsError> {
+        let color = body.material.as_ref().and_then(|m| m.rgb());
+        Ok(ImportedNativeBody {
+            name: body.name,
+            material: body
+                .material
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(model::at("Read STEP material"))
+                .map_err(js_error)?,
+            record: step_import::encode_painted_record(body.record, color, body.paint)
+                .map_err(js_error)?,
+        })
+    }
+
     #[wasm_bindgen]
     impl ImportedNativeBody {
+        pub fn material(&self) -> Option<String> {
+            self.material.clone()
+        }
+
         pub fn name(&self) -> String {
             self.name.clone()
         }
@@ -1052,24 +1082,26 @@ mod browser {
         }
     }
 
-    /// Every body of a STEP file placed in its world frame. `progress` gets the percent read.
+    /// Every body of a STEP file that can be read, placed in its world frame, with no layout.
+    /// `progress` gets the percent read.
     #[wasm_bindgen]
     pub fn import_step_native(
         contents: &str,
         progress: Option<js_sys::Function>,
-    ) -> Result<Vec<ImportedNativeBody>, JsError> {
-        with_progress(progress, |progress| {
+    ) -> Result<ImportedStep, JsError> {
+        let read = with_progress(progress, |progress| {
             step_import::read_step(contents, progress)
         })
-        .map_err(js_error)?
-        .into_iter()
-        .map(|body| {
-            Ok(ImportedNativeBody {
-                name: body.name,
-                record: step_import::encode_record(body.record).map_err(js_error)?,
-            })
+        .map_err(js_error)?;
+        Ok(ImportedStep {
+            bodies: read
+                .contents
+                .into_iter()
+                .map(native)
+                .collect::<Result<_, _>>()?,
+            layout: None,
+            warnings: read.warnings,
         })
-        .collect()
     }
 
     /// The solids that a mesh became.
@@ -1143,6 +1175,7 @@ mod browser {
     pub struct ImportedStep {
         bodies: Vec<ImportedNativeBody>,
         layout: Option<String>,
+        warnings: Vec<String>,
     }
 
     #[wasm_bindgen]
@@ -1155,6 +1188,11 @@ mod browser {
         /// matrix: number[16] }[] }`, the matrices column-major; none for a part.
         pub fn layout(&self) -> Option<String> {
             self.layout.clone()
+        }
+
+        /// What of the file could not be read, for the user.
+        pub fn warnings(&self) -> Vec<String> {
+            self.warnings.clone()
         }
     }
 
@@ -1179,20 +1217,15 @@ mod browser {
             parts: Vec<Part>,
             components: Vec<Component>,
         }
-        let native = |body: step_import::ImportedBody| -> Result<ImportedNativeBody, JsError> {
-            Ok(ImportedNativeBody {
-                name: body.name,
-                record: step_import::encode_record(body.record).map_err(js_error)?,
-            })
-        };
-        match with_progress(progress, |progress| {
+        let step_import::StepRead { contents, warnings } = with_progress(progress, |progress| {
             step_import::read_step_document(contents, progress)
         })
-        .map_err(js_error)?
-        {
+        .map_err(js_error)?;
+        match contents {
             step_import::StepDocument::Part(bodies) => Ok(ImportedStep {
                 bodies: bodies.into_iter().map(native).collect::<Result<_, _>>()?,
                 layout: None,
+                warnings,
             }),
             step_import::StepDocument::Assembly(assembly) => {
                 let mut bodies = Vec::new();
@@ -1221,6 +1254,7 @@ mod browser {
                 Ok(ImportedStep {
                     bodies,
                     layout: Some(layout),
+                    warnings,
                 })
             }
         }

@@ -1,3 +1,4 @@
+import { bodyGeometry, useStepColors } from './bodyGeometry';
 import type { InspectorPopup, PopupTool } from './inspectorPopup';
 import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type PlaneInput, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference, type SplineGeometry } from './construction';
 import { datumFrame, faceIndex, faceIndices, splinePoints } from './modelInputs';
@@ -616,7 +617,7 @@ export function createViewport(
 		return models.get(id)?.sheet ? sheetMaterials.of(base) : base;
 	}
 
-	function surfaceMaterialFor(id: number, highlight?: MeshPhysicalMaterial): MeshPhysicalMaterial {
+	function surfaceMaterialFor(id: number, highlight?: MeshPhysicalMaterial, painted = false): MeshPhysicalMaterial {
 		const spec = bodyMaterialSpecs[id];
 		const guides = cosmeticThreadPreviews.get(id) ?? models.get(id)?.threads;
 		const hasThreads = Boolean(guides?.length);
@@ -630,7 +631,7 @@ export function createViewport(
 		}
 		const wantsTexture = Boolean(spec?.texture);
 		let entry = bodyMaterials.get(id);
-		if (entry && (entry.custom !== Boolean(spec) || Boolean(entry.uniforms) !== wantsTexture || Boolean(entry.threadNormals) !== hasThreads)) {
+		if (entry && (entry.material.vertexColors !== painted || entry.custom !== Boolean(spec) || Boolean(entry.uniforms) !== wantsTexture || Boolean(entry.threadNormals) !== hasThreads)) {
 			entry.material.dispose();
 			bodyMaterials.delete(id);
 			entry = undefined;
@@ -644,11 +645,13 @@ export function createViewport(
 				for (const variant of highlights.values()) variant.dispose();
 			});
 			entry = { ...base, custom: Boolean(spec), highlights, ...(hasThreads ? { threadNormals: attachThreadNormals(base.material) } : {}) };
+			entry.material.vertexColors = painted;
 			entry.material.clippingPlanes = viewClipPlanes.length ? viewClipPlanes : null;
 			bodyMaterials.set(id, entry);
 		}
 		if (spec) {
 			applyBodyMaterialSpec(entry.material, spec);
+			if (painted) entry.material.color.set(0xffffff);
 			if (entry.uniforms) triplanarTextures.applyUniforms(entry.uniforms, spec);
 		} else {
 			entry.material.color.copy(material.color);
@@ -4947,12 +4950,9 @@ export function createViewport(
 		showAlignPoints(undefined);
 		const kept = new Map(snapBodies.map(body => [body.id, body.mesh]));
 		snapBodies = bodies.map(body => body.mesh ? body : { ...body, mesh: kept.get(body.id) });
-		for (const { id, kind, flat, openEdges, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, arcNormals, roundCenters, roundSurfaces, edges: edgeKeys, threads } of bodies) {
+		for (const { id, kind, flat, openEdges, mesh, stepPaint, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, arcNormals, roundCenters, roundSurfaces, edges: edgeKeys, threads } of bodies) {
 			if (!mesh) continue;
-			const geometry = new BufferGeometry();
-			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
-			geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
-			geometry.setIndex(new BufferAttribute(mesh.indices, 1));
+			const geometry = bodyGeometry(mesh, stepPaint);
 			geometry.computeBoundingBox();
 			const surface = new Mesh(geometry, material);
 			surface.visible = bodiesVisible && !hiddenBodies.has(id);
@@ -5131,7 +5131,8 @@ export function createViewport(
 			const bodyHovered = (hoveredBody() === id && !hoveredMovePreview) || externalBodyHovered;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
 			const highlight = bodyHovered || bodySelected ? selectedMaterial : toolSelected ? combineMaterial : undefined;
-			surface.material = drawnMaterial(id, surfaceMaterialFor(id, highlight));
+			const painted = !highlight && useStepColors(surface.geometry, bodyMaterialSpecs[id]);
+			surface.material = drawnMaterial(id, surfaceMaterialFor(id, highlight, painted));
 			const preview = cosmeticThreadPreviews.has(id) ? faceToolPreviews.get(id) : undefined;
 			if (preview) preview.surface.material = surface.material;
 			edges.material = bodyHovered || bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;

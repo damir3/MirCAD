@@ -6,6 +6,7 @@ import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelP
 import { exportBodies } from './modelExport';
 import { export3mf, exportStl } from './printExport';
 import { loadKernel } from './kernelLoader';
+import { takeStep } from './readStepBody';
 import { AssemblyBodies, import_step_document, import_step_native } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
@@ -69,26 +70,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			await (initialization ??= loadKernel());
 			const progress = (percent: number) => send({ type: 'import-step-progress', request, percent });
-			if (data.flat) {
-				const native = import_step_native(data.contents, progress);
-				try {
-					const bodies = native.map(body => ({ name: body.name(), record: body.take_record() }));
-					send({ type: 'import-step', request, imported: { bodies } }, bodies.map(body => body.record.buffer));
-				} finally {
-					for (const body of native) body.free();
-				}
-				return;
-			}
-			const imported = import_step_document(data.contents, progress);
-			const native = imported.take_bodies();
-			try {
-				const bodies = native.map(body => ({ name: body.name(), record: body.take_record() }));
-				const layout = imported.layout();
-				send({ type: 'import-step', request, imported: { bodies, ...layout ? { assembly: JSON.parse(layout) } : {} } }, bodies.map(body => body.record.buffer));
-			} finally {
-				for (const body of native) body.free();
-				imported.free();
-			}
+			const imported = takeStep((data.flat ? import_step_native : import_step_document)(data.contents, progress));
+			send({ type: 'import-step', request, imported }, imported.bodies.map(body => body.record.buffer));
 		} catch (error) {
 			send({ type: 'import-step-error', request, message: error instanceof Error ? error.message : String(error) });
 		}

@@ -1150,6 +1150,7 @@ fn finish_named(
     };
     name_borders(&body, &order, &record, borders, &mut border_names)?;
     Ok(ModelBody {
+        step_paint: None,
         id,
         kind: BodyKind::of(&record),
         solid: Solid { body },

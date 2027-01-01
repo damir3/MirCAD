@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { Vector3 } from 'three';
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { takeStep } from '../frontend/src/readStepBody';
 import initModel, { import_step_native, rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
@@ -95,12 +96,7 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 	let imports: Uint8Array[];
 	try {
 		assert.equal(source.failure(), undefined);
-		const native = import_step_native(source.step());
-		try {
-			imports = native.map(body => body.take_record());
-		} finally {
-			for (const body of native) body.free();
-		}
+		imports = takeStep(import_step_native(source.step())).bodies.map(body => body.record);
 	} finally { source.free(); }
 	assert.equal(imports.length, 2);
 

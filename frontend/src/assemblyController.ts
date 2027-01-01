@@ -55,7 +55,7 @@ export interface AssemblyWorkspace {
 	sections: SectionController;
 	documents: Pick<DocumentController,
 		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
-		| 'parameterValues' | 'readFile' | 'insertTarget' | 'insertDocument'>;
+		| 'parameterValues' | 'readFile' | 'insertTarget' | 'insertDocument' | 'warn'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
 	activeMarker(): TimelineMarker;
@@ -1976,6 +1976,7 @@ export class AssemblyController {
 			insertion = insertDocument(target(), read.document, options);
 			if (delta) moveComponents(insertion.assembly, insertion.components, delta);
 			if (!documents.insertDocument(insertion)) return;
+			documents.warn(file, read.warnings);
 			this.selected.clear();
 			for (const id of insertion.components) this.selected.add(id);
 			const what = `${insertion.components.length} ${insertion.components.length === 1 ? 'component' : 'components'}`;

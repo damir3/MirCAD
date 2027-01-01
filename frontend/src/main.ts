@@ -171,6 +171,8 @@ let modelExportEnabled = false;
 let modelCamera: ModelCameraState | undefined;
 let assemblyCamera: ModelCameraState | undefined;
 let fitImportedBodies = false;
+/** Most warnings about a file that are listed. */
+const shownWarnings = 8;
 let requestId = 0;
 const nextRequest = () => ++requestId;
 const modelWorker = new ModelWorkerClient(new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' }), nextRequest);
@@ -210,6 +212,12 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 			{ id: 'save', label: 'Save', tone: 'primary', autofocus: canSave, blocked: canSave ? undefined : waitFor.document },
 		],
 		cancelValue: 'cancel',
+	}),
+	warn: (fileName, warnings) => void confirmDialog.ask({
+		title: 'Some of the file could not be read',
+		message: `The rest of ${fileName} is in the document.`,
+		details: { items: warnings.length > shownWarnings ? [...warnings.slice(0, shownWarnings), `And ${warnings.length - shownWarnings} more.`] : warnings },
+		buttons: [{ id: 'ok', label: 'OK', tone: 'primary', autofocus: true }],
 	}),
 	captureAssemblyCamera: () => shownMode === 'assembly' && !assembly?.waitingForInitialFit ? view?.captureCamera() : assemblyCamera,
 	captureScene: () => ({
@@ -1548,9 +1556,9 @@ async function importFile(file: File): Promise<void> {
 	}
 	if (shownMode === 'assembly') return assembly?.insertFile(file);
 	const project = documents.project;
-	let bodies: ImportedStepBody[];
+	let bodies: ImportedStepBody[], warnings: string[];
 	try {
-		bodies = await documents.readStepBodies(file);
+		({ bodies, warnings } = await documents.readStepBodies(file));
 	} catch (error) {
 		show(error instanceof Error ? error.message : String(error), true);
 		return;
@@ -1561,11 +1569,13 @@ async function importFile(file: File): Promise<void> {
 	}
 	const before = checkpoint();
 	const feature = importIntoProject(project, newId(), bodies, file.name);
+	if (bodies.some(body => body.material)) bodyMaterials.syncViewportBodyMaterials();
 	timeline.insertFeature(feature);
 	history.record(before);
 	selection.selectedFeatureId = feature.id;
 	workspaceRefresh.updateInspector();
 	show(`Imported ${bodies.length === 1 ? 'a body' : `${bodies.length} bodies`} from ${file.name}.`);
+	documents.warn(file, warnings);
 	void modelBuild.rebuild(feature);
 }
 function showHeaderMenu(anchor: HTMLButtonElement, label: string, items: ContextMenuEntry[]): void {
@@ -1900,7 +1910,7 @@ const agentConnection = new AgentConnection({
 		interference: (records, pairs, signal) => modelWorker.interference(records, pairs, { signal }),
 		seams: (...args) => partBuilds.seams(...args),
 		historyStep: direction => history.peek(direction),
-		openFile: (file, { asking, signal }) => agentRead(file, agentChange(() => documents.openFile(file, { asking, signal, action: `the agent opens ${file.name}` }))),
+		openFile: (file, { asking, signal, warned }) => agentRead(file, agentChange(() => documents.openFile(file, { asking, signal, warned, action: `the agent opens ${file.name}` }))),
 		newDocument: ({ asking, signal }) => agentChange(async () => {
 			if (!await documents.create({ asking, signal, action: 'the agent makes a new document' })) return false;
 			// Made by hand, a document starts with the choice of a plane for its first sketch.

@@ -75,6 +75,10 @@ MirCAD finds bends by their geometry, so Flat Pattern and Unfold also work on a 
 | CSV | Save the bend table of a flat pattern or the bill of materials. |
 | SVG | Import and export 2D geometry in the embedded sketch editor. |
 
+MirCAD reads STEP material names, densities and body colors into the document's materials. Individual face colors are saved with the imported geometry. Applying a different body color or a texture overrides them. Edits that change the faces can remove their colors. Check the assigned densities before using the mass calculation, since some files specify a single material for the whole model.
+
+If a STEP body fails to load, MirCAD checks for circular boundaries written twice on both adjoining faces. It can also recover a triangular spline corner as a sphere when all three arcs define the same sphere and the patch stays within the import tolerance, capped at 0.001 mm. These repairs leave the source file unchanged.
+
 Surfaces are saved in `.mircad` and STEP files, and open shells in a STEP file open as surfaces. STL and 3MF contain solids only, so MirCAD leaves surfaces out and tells you. Stitch or thicken them first to print them.
 
 To prepare an existing part for a slicer, choose **Open** and select its STEP file. Make your edits, save a `.mircad` project so you can return to it later, then choose **File > Export Model…** and select **STL** or **3MF**. The saved project includes the imported bodies and opens without the original STEP file.

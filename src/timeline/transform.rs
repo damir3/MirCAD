@@ -570,6 +570,7 @@ impl ModelBody {
 
         let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
+            step_paint: None,
             id: new_id,
             kind: self.kind,
             solid: Solid { body },
@@ -691,6 +692,7 @@ impl ModelBody {
 
         let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
+            step_paint: None,
             id: self.id,
             kind: self.kind,
             solid: Solid { body },
@@ -824,6 +826,7 @@ impl ModelBody {
 
         let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
+            step_paint: None,
             id: new_id,
             kind: self.kind,
             solid: Solid { body },

@@ -1820,17 +1820,27 @@ export interface StepImportStep {
 	records: Uint8Array[];
 }
 
+export interface StepMaterial {
+	name?: string;
+	density?: number;
+	color?: [number, number, number];
+	opacity?: number;
+}
+
 export interface ImportedStepBody {
+	material?: StepMaterial;
 	name: string;
 	record: Uint8Array;
 }
 
 /**
  * A STEP file's bodies and, for an assembly, its parts (their bodies by index) and the
- * components placing them, each by a column-major 4×4 matrix.
+ * components placing them, each by a column-major 4×4 matrix. `warnings` tell the user what of
+ * the file could not be read, if anything.
  */
 export interface ImportedStep {
 	bodies: ImportedStepBody[];
+	warnings?: string[];
 	assembly?: { parts: { name: string; bodies: number[] }[]; components: { part: number; matrix: number[] }[] };
 }
 
@@ -1918,7 +1928,14 @@ export interface SeamReport {
 /** What a body is, by its topology: a closed solid, or a connected sheet of faces. */
 export type BodyKind = 'solid' | 'surface';
 
+/** Overrides in the native record's face order. STEP RGB values are in sRGB. */
+export interface StepPaint {
+	base: Point3;
+	paint: { faces: { face: number; color: Point3; opacity: number }[] };
+}
+
 export interface BodySummary {
+	stepPaint?: StepPaint;
 	threads?: ThreadGuide[];
 	id: number;
 	kind: BodyKind;

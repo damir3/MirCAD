@@ -95,6 +95,8 @@ export class HeadlessDocument {
 				this.marker = normalizedMarker(resolveTimelineEntries(this.documents.project), this.marker);
 			},
 			show: message => { this.message = message; },
+			// Commands answer with the warnings themselves.
+			warn: nothing,
 		}, () => ++this.requests, ({ request, sketches, parameters }) => {
 			sketcher.resolve(sketches as Project['sketches'], parameters).then(
 				states => this.documents.completeOpen(request, states),
@@ -311,9 +313,9 @@ export class HeadlessDocument {
 				documents.restore(direction, undefined);
 				return true;
 			}),
-			openFile: (file, { asking, signal }) => {
+			openFile: (file, { asking, signal, warned }) => {
 				this.keepChanges(`opening ${file.name}`);
-				return this.change(() => documents.openFile(file, { ...(this.options.confirmReplace ? { asking } : {}), signal, action: `the agent opens ${file.name}` }));
+				return this.change(() => documents.openFile(file, { ...(this.options.confirmReplace ? { asking } : {}), signal, warned, action: `the agent opens ${file.name}` }));
 			},
 			newDocument: async ({ asking, signal }) => {
 				this.keepChanges('a new one');

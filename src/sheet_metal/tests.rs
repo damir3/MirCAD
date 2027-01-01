@@ -632,7 +632,9 @@ fn a_sheet_read_from_step_unrolls_the_same() {
     let body = tray().unwrap();
     let step = crate::model::write_step(&[("tray", &body)], "tray").unwrap();
     let none = crate::step_import::Progress::none();
-    let mut read = crate::step_import::read_step(&step, &none).unwrap();
+    let mut read = crate::step_import::read_step(&step, &none)
+        .unwrap()
+        .contents;
     let (body, _) = Body::from_record(&read.pop().unwrap().record, false).unwrap();
     let (sheet, flat) = unroll(&body, Vec3::Z * -1.0);
     let wall = 2.0 * (21.0 + allowance(90.0, R));

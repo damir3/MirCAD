@@ -26,15 +26,16 @@ export interface FileHost extends AssemblyHost {
 	status(): AgentStatus | Promise<AgentStatus>;
 	/**
 	 * Opens a file in place of the document, and waits for the build. False if the document stayed.
-	 * `asking` is called when the user is asked about unsaved changes first.
+	 * `asking` is called when the user is asked about unsaved changes first, and `warned` with what
+	 * of the file could not be read, if anything.
 	 */
-	openFile(file: File, options: { asking(): void; signal?: AbortSignal }): Promise<boolean>;
+	openFile(file: File, options: { asking(): void; signal?: AbortSignal; warned?(warnings: readonly string[]): void }): Promise<boolean>;
 	/** Puts an empty document in place of this one. The rest is as for `openFile`. */
 	newDocument(options: { asking(): void; signal?: AbortSignal }): Promise<boolean>;
-	/** The bodies of a STEP file. */
-	readBodies(file: File): Promise<ImportedStepBody[]>;
+	/** The bodies of a STEP file, and what of it could not be read. */
+	readBodies(file: File): Promise<{ bodies: ImportedStepBody[]; warnings: string[] }>;
 	/** A MirCAD or STEP file as a document; `name` is for its only part, `imported` tells that it is a STEP file. */
-	readDocument(file: File): Promise<{ document: MircadDocument; name?: string; imported: boolean }>;
+	readDocument(file: File): Promise<{ document: MircadDocument; name?: string; imported: boolean; warnings?: string[] }>;
 	/** What a file is inserted into. */
 	insertTarget(): InsertTarget;
 	/** Takes in what an insertion made, as one undoable step. False if it could not. */
@@ -78,8 +79,10 @@ function replaceDocument(host: FileHost, replace: (options: { asking(): void; si
 }
 
 function openDocument(host: FileHost, file: File, signal?: AbortSignal): Promise<Record<string, unknown>> {
-	return replaceDocument(host, options => reading(file, Promise.resolve().then(() => host.openFile(file, options))),
-		{ before: `${file.name} is opened`, done: { opened: file.name }, failed: `${file.name} was not opened.` }, signal);
+	const done: { opened: string; notes?: readonly string[] } = { opened: file.name };
+	const warned = (warnings: readonly string[]) => { done.notes = warnings; };
+	return replaceDocument(host, options => reading(file, Promise.resolve().then(() => host.openFile(file, { ...options, warned }))),
+		{ before: `${file.name} is opened`, done, failed: `${file.name} was not opened.` }, signal);
 }
 
 /** Puts an empty document in place of this one. */
@@ -89,10 +92,11 @@ export async function newDocument(host: FileHost, signal?: AbortSignal): Promise
 }
 
 async function addBodies(host: FileHost, file: File, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
-	const bodies = await reading(file, host.readBodies(file));
-	return editPart(host, {
+	const { bodies, warnings } = await reading(file, host.readBodies(file));
+	const answer = await editPart(host, {
 		expectedVersion: host.document().version, label: `Import ${file.name}`, operations: [{ op: 'import_bodies', fileName: file.name, bodies }],
 	}, built, signal);
+	return { ...answer, ...(warnings.length ? { notes: warnings } : {}) };
 }
 
 type ReferenceFile = Pick<FileToOpen, 'units' | 'up' | 'maxTriangles'>;
@@ -146,7 +150,7 @@ async function assemblyBox(host: FileHost, geometry: Geometry): Promise<Box3> {
 }
 
 async function addComponents(host: FileHost, file: File, geometry: Geometry, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
-	const { document, name, imported } = await reading(file, host.readDocument(file));
+	const { document, name, imported, warnings } = await reading(file, host.readDocument(file));
 	const { version } = host.document();
 	const insertion = insertDocument(host.insertTarget(), document, { imported, ...(name ? { name } : {}) });
 	if (!insertion.components.length) throw new AgentError('failed', `${file.name} has no parts to insert. Nothing was changed.`);
@@ -165,6 +169,7 @@ async function addComponents(host: FileHost, file: File, geometry: Geometry, bui
 			.map(occurrence => ({ id: occurrence.id, name: occurrenceName(occurrence, insertion.parts), part: occurrence.part, position: occurrence.pose.position.map(value => Math.round(value * 1e4) / 1e4) })),
 		...(insertion.added.length ? { parametersAdded: insertion.added } : {}),
 		...(insertion.renamed.length ? { parametersRenamed: Object.fromEntries(insertion.renamed) } : {}),
+		...(warnings?.length ? { notes: warnings } : {}),
 	};
 }
 
