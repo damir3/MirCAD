@@ -14,6 +14,7 @@ mod section;
 #[cfg(test)]
 mod shapes;
 mod sites;
+pub(crate) mod tab_slot;
 #[cfg(test)]
 mod tests;
 pub(crate) mod unfold;
@@ -21,7 +22,7 @@ mod unroll;
 
 pub(crate) use section::{Strip, bent};
 pub(crate) use sites::sites;
-pub(crate) use unroll::{BendLine, FlatSheet, Trouble};
+pub(crate) use unroll::{BendLine, FlatSheet, TOUCHING, Trouble};
 
 use solidcore_record::Vec2;
 

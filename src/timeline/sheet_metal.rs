@@ -514,7 +514,7 @@ pub(super) fn volume(body: &Body) -> Result<f64, String> {
 
 /// Labels the faces of `body` for [`ModelBody::name_labelled`], each by what `name` says of a
 /// point inside it, the way out there and the corners of the face.
-fn label(
+pub(super) fn label(
     body: &Body,
     run: u64,
     names: &mut Names,

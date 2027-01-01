@@ -20,6 +20,7 @@ use crate::remove::RemoveStep;
 use crate::scale::ScaleStep;
 use crate::sheet_metal::bend::BendSizes;
 use crate::sheet_metal::flange::FlangeSizes;
+use crate::sheet_metal::tab_slot::TabSlotSizes;
 use crate::shell::ShellParameters;
 use crate::split_body::{SplitBodyStep, SplitTool};
 use crate::thread::ThreadOperation;
@@ -334,6 +335,25 @@ pub struct FlangeStep {
     pub flip: bool,
     #[serde(flatten)]
     pub sizes: FlangeSizes,
+}
+
+/// Tabs on edges of sheets, and the slots they go through in the walls those face.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabSlotStep {
+    pub id: u32,
+    pub joints: Vec<TabJoint>,
+    #[serde(flatten)]
+    pub sizes: TabSlotSizes,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct TabJoint {
+    /// An edge between a large face of the sheet and its narrow side.
+    pub edge: FilletEdge,
+    /// The face of the wall, or none to take the nearest one that the edge faces.
+    #[serde(default)]
+    pub wall: Option<FacePick>,
 }
 
 /// A flat wall of a sheet bent along a sketch line on it.
@@ -869,6 +889,8 @@ pub enum Step {
     #[serde(rename = "contour_flange")]
     ContourFlange(ContourFlangeStep),
     Flange(FlangeStep),
+    #[serde(rename = "tab_slot")]
+    TabSlot(TabSlotStep),
     Bend(BendStep),
     #[serde(rename = "flat_pattern")]
     FlatPattern(FlatPatternStep),
@@ -938,6 +960,7 @@ impl Step {
             Self::Extrusion(step) => step.id,
             Self::ContourFlange(step) => step.id,
             Self::Flange(step) => step.id,
+            Self::TabSlot(step) => step.id,
             Self::Bend(step) => step.id,
             Self::FlatPattern(step) => step.id,
             Self::Unfold(step) => step.id,

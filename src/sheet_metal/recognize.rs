@@ -129,6 +129,32 @@ struct Seam {
 }
 
 impl Reader<'_> {
+    /// The pairs of faces on one side of the sheet where its walls touch and are one piece:
+    /// those that meet at a sharp edge. Elsewhere a rim of the sheet lies between two such faces.
+    /// `wall_of` tells the faces on that side.
+    pub(super) fn touching(
+        &mut self,
+        wall_of: &[Option<usize>],
+    ) -> Result<Vec<[usize; 2]>, String> {
+        let mut found = Vec::new();
+        for edge in 0..self.record.edges.len() {
+            let [a, b] = self.record.edges[edge].uses.as_slice() else {
+                continue;
+            };
+            let [a, b] = [a.face as usize, b.face as usize];
+            if a == b || wall_of[a].is_none() || wall_of[b].is_none() {
+                continue;
+            }
+            let middle = EdgeCurve::new(&self.record.edges[edge])?.at(0.5);
+            if let (Some(one), Some(other)) = (self.normal(a, middle)?, self.normal(b, middle)?)
+                && dot(one, other) < SMOOTH
+            {
+                found.push([a, b]);
+            }
+        }
+        Ok(found)
+    }
+
     /// Whether the sheet is `thickness` thick under `skin`.
     fn even(&mut self, skin: &Skin, thickness: f64) -> Result<bool, String> {
         let under = match skin.wall {
@@ -460,6 +486,19 @@ impl Sheet {
             inner,
             wall_of: of,
         })
+    }
+
+    /// The wall that each face of the body on the other side of the sheet is under.
+    pub(super) fn walls_over(&self, reader: &mut Reader) -> Result<Vec<Option<usize>>, String> {
+        let mut over = vec![None; reader.walls.len()];
+        for (index, wall) in self.walls.iter().enumerate() {
+            if let Some(skin) = reader.skin(wall.faces[0])? {
+                for face in reader.under(&skin, self.thickness)? {
+                    over[face] = Some(index);
+                }
+            }
+        }
+        Ok(over)
     }
 
     #[cfg(test)]

@@ -51,6 +51,8 @@ pub(crate) struct Unfolding {
     /// The faces of bends with an edge that does not go straight through the sheet. Where that is
     /// a cut, the bend has another volume than its outline tells.
     pub askew: Vec<usize>,
+    /// The faces at which walls of different parts touch, on either side of the sheet.
+    pub touching: Vec<usize>,
 }
 
 /// A bend laid flat, or one of the pieces a hole cut it into.
@@ -115,8 +117,15 @@ impl Unfolding {
             *open &= matches!(wall.place, Place::Bend(_));
         }
 
-        let reader = Reader::new(body)?;
-        let mut unfolding = Self::between(&reader, &sheet, &flat, &open)?;
+        let mut reader = Reader::new(body)?;
+        let over = sheet.walls_over(&mut reader)?;
+        let mut touching = Vec::new();
+        for walls in [&sheet.wall_of, &over] {
+            for faces in reader.touching(walls)? {
+                touching.push((faces, faces.map(|face| walls[face])));
+            }
+        }
+        let mut unfolding = Self::between(&reader, &sheet, &flat, &open, &touching)?;
         for (_, wall) in open.iter().zip(&sheet.walls).filter(|(open, _)| **open) {
             if !square(&reader, &sheet, &wall.faces)? {
                 unfolding.askew.extend(&wall.faces);
@@ -130,6 +139,7 @@ impl Unfolding {
         sheet: &Sheet,
         flat: &FlatSheet,
         open: &[bool],
+        touching: &[([usize; 2], [Option<usize>; 2])],
     ) -> Result<Self, String> {
         // Of an open bend, its start and its end are joined to what is there; of any other wall,
         // all of it. The start of the wall `i` is `2 i`, and its end the next.
@@ -215,11 +225,21 @@ impl Unfolding {
                 Some((part, outline.clone(), plane))
             })
             .collect();
+        // Walls that stay on one part may touch: they move together.
+        let touching = touching
+            .iter()
+            .filter(|(_, walls)| match walls {
+                [Some(a), Some(b)] => open[*a] || open[*b] || joined.of(2 * a) != joined.of(2 * b),
+                _ => false,
+            })
+            .flat_map(|(faces, _)| *faces)
+            .collect();
         Ok(Self {
             strips,
             motions,
             walls,
             askew: Vec::new(),
+            touching,
         })
     }
 

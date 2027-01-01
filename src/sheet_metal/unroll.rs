@@ -28,6 +28,7 @@ const SQUARE: f64 = 1e-3;
 
 const NOT_CLOSED: &str = "The outline of the flat sheet does not close.";
 const OVERLAPS: &str = "Parts of the flat sheet lie on one another.";
+pub(crate) const TOUCHING: &str = "Walls of the sheet touch and are one piece there, so it cannot be laid flat. Leave a gap between them.";
 
 /// A sheet laid flat, with the wall it was read from left where it is.
 pub(crate) struct FlatSheet {
@@ -41,6 +42,9 @@ pub(crate) struct FlatSheet {
     /// Whether every edge goes straight through the sheet, so that both of its sides unroll to
     /// one outline.
     pub square: bool,
+    /// The pairs of faces at which walls of the sheet touch on the side read. The outline is wrong
+    /// there: a wall takes the end of another for a part of itself, or lacks what it covers.
+    pub touching: Vec<[usize; 2]>,
 }
 
 /// Why a sheet does not lay flat, and the faces of the body to blame.
@@ -470,6 +474,7 @@ impl FlatSheet {
         let region = outliner.outline(&faces, &sheet.inner)?;
         let square = square(reader, &sheet, &faces)?;
         let bends = lines(reader, &sheet)?;
+        let touching = reader.touching(&sheet.wall_of)?;
         let thickness = sheet.thickness;
         Ok((
             sheet,
@@ -480,6 +485,7 @@ impl FlatSheet {
                 thickness,
                 bends,
                 square,
+                touching,
             },
         ))
     }
@@ -494,13 +500,17 @@ impl FlatSheet {
         .map_err(at("Build the flat sheet"))
     }
 
-    /// How far apart the outlines are that the two sides of the sheet unroll to, if the other
-    /// side unrolls as well.
-    pub fn mismatch(&self, body: &Body, sheet: &Sheet, k_factor: f64) -> Option<f64> {
+    /// The same sheet read from its other side, if that unrolls as well.
+    pub fn other_side(&self, body: &Body, sheet: &Sheet, k_factor: f64) -> Option<Self> {
         let mut reader = Reader::new(body).ok()?;
         let skin = reader.skin(*sheet.walls[0].faces.first()?).ok()??;
         let under = *reader.under(&skin, self.thickness).ok()?.first()?;
         let (_, other) = Self::unroll(body, under, k_factor).ok()?;
+        Some(other)
+    }
+
+    /// How far apart the outlines are that this and the `other` side of the sheet unroll to.
+    pub fn mismatch(&self, other: &Self) -> f64 {
         // The wall chosen stays where it is from either side, so the outlines compare in space.
         let onto = |p: Vec2| {
             let point = other.plane.origin + other.plane.x * p.x + other.plane.y * p.y;
@@ -508,7 +518,7 @@ impl FlatSheet {
         };
         let own = traced(&self.region, |p| p);
         let others = traced(&other.region, onto);
-        Some(farthest(&own, &others).max(farthest(&others, &own)))
+        farthest(&own, &others).max(farthest(&others, &own))
     }
 
     /// The volume of the sheet if its edges go straight through it.

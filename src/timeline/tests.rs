@@ -30,6 +30,7 @@ mod surface_create;
 mod surface_extrude;
 mod surface_form;
 mod sweep;
+mod tab_slot;
 mod transform;
 mod trims;
 mod unfold;

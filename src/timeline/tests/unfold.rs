@@ -531,6 +531,35 @@ fn what_cannot_unfold_says_why() {
 }
 
 #[test]
+fn walls_that_touch_unfold_only_together() {
+    let corner = |gap: f64| walls(&[1, 0], json!({ "corner": "overlap", "gap": gap }));
+    let (far, near) = (
+        with(walls(&[3], json!({})), json!({ "id": 3 })),
+        corner(0.0),
+    );
+    let bend = |feature: u32, side: usize| {
+        let mut face = of(side, "bend");
+        face["feature"] = json!(feature);
+        json!({ "bends": [{ "body": 1, "face": face }] })
+    };
+    let sheet = [plate(100.0, 60.0), near, far];
+    for more in [json!({}), bend(2, 0), bend(2, 1)] {
+        for role in ["start", "end"] {
+            let mut list = sheet.to_vec();
+            list.push(unfold(
+                20,
+                json!({ "feature": 1, "role": role }),
+                more.clone(),
+            ));
+            refused(&list, "Leave a gap between them");
+        }
+    }
+    // Both stay on the plate.
+    there_and_back(&sheet, end(), bend(3, 3));
+    there_and_back(&[plate(100.0, 60.0), corner(1e-3)], end(), json!({}));
+}
+
+#[test]
 fn what_cannot_fold_back_says_why() {
     let start = 56.0;
     let after = |steps: &[Value], message: &str| {

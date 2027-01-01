@@ -30,6 +30,7 @@ mod smooth;
 mod steps;
 mod surfaces;
 mod sweep;
+mod tab_slot;
 mod transform;
 mod trims;
 mod unfold;
@@ -55,6 +56,7 @@ use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
 use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
 use flat_pattern::MISSING_FLAT_FACE;
+use tab_slot::TabSlotMade;
 use unfold::{Followed, MISSING_UNFOLD_FACE, OpenSheet};
 
 pub(crate) use axes::FaceAxis;
@@ -113,6 +115,8 @@ pub struct Part {
     pub(crate) flange_frame: Option<FlangeFrame>,
     /// What there is to know of each body that is a flat pattern.
     pub(crate) flat_patterns: HashMap<BodyId, FlatPattern>,
+    /// What each Tab & Slot made, by its id.
+    pub(crate) tab_slots: HashMap<u32, TabSlotMade>,
     /// The sheets laid flat and not folded back yet, in the order they were.
     open_sheets: Vec<OpenSheet>,
     /// Why a Flat Pattern, Unfold or Refold preview has no body.
@@ -367,6 +371,18 @@ impl Part {
                         .unwrap();
                     *target = flanged;
                 }
+                return Ok(());
+            }
+            Step::TabSlot(step) => {
+                let Some(made) = self.tab_slot(&step)? else {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                };
+                let (total, missing) = (step.joints.len(), made.missing);
+                if missing > 0 {
+                    self.lost_edges.push((step.id, missing, total));
+                }
+                self.take_tab_slot(step.id, made);
                 return Ok(());
             }
             Step::Bend(step) => self.bend(&step)?.0,

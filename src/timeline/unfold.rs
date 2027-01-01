@@ -18,8 +18,8 @@ use super::{BodyId, BodyKind, ModelBody, Part, face_wall};
 use crate::emboss::Wall;
 use crate::model::at;
 use crate::move_copy::{MoveObject, apply_point, is_identity, step_motion};
-use crate::sheet_metal::Trouble;
 use crate::sheet_metal::unfold::{Strip, Unfolding, back, moved, then};
+use crate::sheet_metal::{TOUCHING, Trouble};
 
 pub(super) const MISSING_UNFOLD_FACE: &str =
     "The fixed face or a bend of the unfolding is missing or ambiguous. Select it again.";
@@ -592,14 +592,16 @@ impl ModelBody {
             None => cut(true).unwrap_or_default(),
         };
         let Some(pieces) = pieces else {
-            let message = if unfolding.askew.is_empty() {
-                IN_THE_WAY
+            let (message, faces) = if !unfolding.touching.is_empty() {
+                (TOUCHING, &unfolding.touching)
+            } else if !unfolding.askew.is_empty() {
+                (ASKEW, &unfolding.askew)
             } else {
-                ASKEW
+                (IN_THE_WAY, &unfolding.askew)
             };
             return Err(Trouble {
                 message: message.into(),
-                faces: unfolding.askew.clone(),
+                faces: faces.clone(),
             });
         };
 

@@ -669,7 +669,7 @@ fn region(segs: Vec<Seg2>) -> Region2 {
     }
 }
 
-fn polygon(points: &[Vec2]) -> Region2 {
+pub(super) fn polygon(points: &[Vec2]) -> Region2 {
     region(
         (0..points.len())
             .map(|i| line(points[i], points[(i + 1) % points.len()]))

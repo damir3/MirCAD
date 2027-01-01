@@ -239,6 +239,73 @@ fn a_part_behind_a_sharp_corner_is_told_of() {
     );
 }
 
+/// A plate with two walls that meet at a corner.
+fn corner(sides: &[usize], corner: &str, gap: f64) -> Vec<Value> {
+    let mut walls = walls(sides);
+    walls["corner"] = json!(corner);
+    walls["gap"] = json!(gap);
+    vec![plate(100.0, 60.0), walls]
+}
+
+fn laid(mut sheet: Vec<Value>, role: &str) -> Part {
+    sheet.push(flat(role));
+    build(sheet)
+}
+
+#[test]
+fn walls_that_touch_at_a_corner_do_not_lie_flat() {
+    // The end of one wall lies in one plane with the other and would be taken for a part of it.
+    for sides in [[1, 0], [0, 1]] {
+        for role in ["start", "end"] {
+            let mut sheet = corner(&sides, "overlap", 0.0);
+            sheet.push(flat(role));
+            let why = refusal(sheet);
+            assert!(why.contains("Leave a gap between them"), "{why}");
+
+            let part = laid(corner(&sides, "overlap", 1e-3), role);
+            assert!(pattern(&part).warnings.is_empty());
+            let volume = part.bodies[1].solid.body.volume(1e-9).unwrap();
+            assert!((volume - 18763.2216).abs() < 1e-3, "{volume}");
+        }
+    }
+    let part = build(corner(&[1, 0], "overlap", 0.0));
+    let shown = part
+        .preview_sheets(&serde_json::from_value(flat("start")).unwrap())
+        .unwrap();
+    assert_eq!(shown.flat_trouble.unwrap().faces.len(), 2);
+}
+
+#[test]
+fn walls_that_meet_in_a_line_lie_flat() {
+    for role in ["start", "end"] {
+        let part = laid(corner(&[1, 0], "miter", 0.0), role);
+        assert!(pattern(&part).warnings.is_empty());
+        let volume = part.bodies[1].solid.body.volume(1e-9).unwrap();
+        assert!((volume - 18679.2636).abs() < 1e-3, "{volume}");
+    }
+}
+
+#[test]
+fn walls_that_touch_on_the_other_side_are_told_of() {
+    // A chamfer in the corner parts the walls on the inner side only.
+    let face =
+        |side: usize| json!({ "feature": 2, "role": format!("edge:1:end|1:side:{side}/wall") });
+    let mut sheet = corner(&[1, 0], "overlap", 0.0);
+    sheet.push(json!({
+        "kind": "chamfer", "id": 4, "tangentChain": false,
+        "edges": [{ "body": 1, "edge": { "faces": [face(0), face(1)] } }],
+        "parameters": { "type": "equal_distance", "distance": 0.5 },
+    }));
+    let part = laid(sheet, "end");
+    let warnings = &pattern(&part).warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|text| text.contains("Leave a gap between them")),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn a_preview_says_why_there_is_nothing() {
     let part = build(vec![plate(60.0, 40.0), walls(&[1])]);

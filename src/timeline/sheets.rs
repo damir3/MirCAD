@@ -80,6 +80,11 @@ impl Part {
             part.flange_frame = Some(flanged.frame);
             return Ok(part);
         }
+        if let Step::TabSlot(step) = step {
+            let made = self.tab_slot(step)?.ok_or(MISSING_SHEET_EDGE)?;
+            part.take_tab_slot(step.id, made);
+            return Ok(part);
+        }
         if let Step::Bend(step) = step {
             let (body, frame) = self.bend(step)?;
             part.bodies.push(body);

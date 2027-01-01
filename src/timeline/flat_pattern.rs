@@ -8,10 +8,12 @@ use super::naming::finish_body;
 use super::steps::FlatPatternStep;
 use super::{BodyId, BodyKind, ModelBody, Part, dot};
 use crate::model::at;
-use crate::sheet_metal::{BendLine, FlatSheet, Trouble};
+use crate::sheet_metal::{BendLine, FlatSheet, TOUCHING, Trouble};
 
 pub(super) const MISSING_FLAT_FACE: &str =
     "The face of the flat pattern is missing or ambiguous. Select it again.";
+
+const TOUCHING_UNDER: &str = "Walls of the sheet touch and are one piece there, so the outline may be wrong. Leave a gap between them.";
 
 /// The least room between the model and the flat pattern (mm), and as a part of its size.
 const ROOM: f64 = 10.0;
@@ -91,13 +93,24 @@ impl Part {
             .ok_or_else(|| MISSING_FLAT_FACE.to_string())?;
         let body = &source.solid.body;
         let (sheet, mut flat) = FlatSheet::unroll(body, face, step.k_factor)?;
+        if !flat.touching.is_empty() {
+            return Err(Trouble {
+                message: TOUCHING.into(),
+                faces: flat.touching.concat(),
+            });
+        }
 
         let mut warnings = Vec::new();
         let mut slack = 0.0;
         if !flat.square {
-            let gap = flat.mismatch(body, &sheet, step.k_factor);
+            let other = flat.other_side(body, &sheet, step.k_factor);
+            let gap = other.as_ref().map(|other| flat.mismatch(other));
             slack = gap.unwrap_or(flat.thickness) * flat.thickness * flat.perimeter();
             match gap {
+                // With its edge cut off, such a corner shows on the other side only.
+                _ if other.is_some_and(|other| !other.touching.is_empty()) => {
+                    warnings.push(TOUCHING_UNDER.into());
+                }
                 Some(gap) if gap < SIDES => {}
                 Some(gap) => warnings.push(format!(
                     "The two sides of the sheet differ by up to {gap:.2} mm. The outline is that of the side selected."

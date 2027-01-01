@@ -434,6 +434,15 @@ pub(super) fn chain(curves: &[CurveSide], act: &str) -> Result<Chain, String> {
 fn moved_or_cut(step: &Step) -> Vec<BodyId> {
     match step {
         Step::Flange(step) => step.edges.iter().map(|pick| pick.body).collect(),
+        Step::TabSlot(step) => (step.joints.iter())
+            .flat_map(|joint| {
+                [
+                    Some(joint.edge.body),
+                    joint.wall.as_ref().map(|wall| wall.body),
+                ]
+            })
+            .flatten()
+            .collect(),
         Step::Bend(step) => step.body.into_iter().collect(),
         Step::FlatPattern(step) => vec![step.face.body],
         Step::Unfold(step) => vec![step.face.body],
@@ -474,6 +483,7 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         Step::NativeImport { .. }
         | Step::ContourFlange(_)
         | Step::Flange(_)
+        | Step::TabSlot(_)
         | Step::Bend(_)
         | Step::FlatPattern(_)
         | Step::Unfold(_)
