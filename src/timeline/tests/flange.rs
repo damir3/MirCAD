@@ -807,3 +807,38 @@ fn an_edge_key_reads_back() {
     let key: EdgeKey = serde_json::from_value(top(0)["edge"].clone()).unwrap();
     assert!(matches!(key, EdgeKey::Faces { .. }));
 }
+
+#[test]
+fn walls_on_one_end_face_far_apart_do_not_meet() {
+    let line = |a: [f64; 2], b: [f64; 2]| json!({ "type": "line", "a": a, "b": b });
+    let curves = [
+        line([0.0, 40.0], [0.0, 0.0]),
+        line([0.0, 0.0], [60.0, 0.0]),
+        line([60.0, 0.0], [60.0, 40.0]),
+    ];
+    let curves: Vec<Value> = curves
+        .iter()
+        .enumerate()
+        .map(|(id, line)| json!({ "id": id.to_string(), "segments": [line] }))
+        .collect();
+    // The start of this channel is one face around both bends.
+    let channel = json!({
+        "kind": "contour_flange", "id": 1, "plane": { "axis": "XY", "offset": 0.0 },
+        "curves": curves, "thickness": 2.0, "radius": 2.0, "length": 50.0,
+    });
+    let left = edge((1, "side:0/back"), (1, "start"));
+    let right = edge((1, "side:2/back"), (1, "start"));
+    let tip = edge((1, "side:2/back"), (1, "side:to"));
+    for other in [right, tip] {
+        let together = one(vec![
+            channel.clone(),
+            flange(2, &[left.clone(), other.clone()], json!({})),
+        ]);
+        let apart = one(vec![
+            channel.clone(),
+            flange(2, std::slice::from_ref(&left), json!({})),
+            flange(3, &[other], json!({})),
+        ]);
+        close(volume(&together), volume(&apart));
+    }
+}

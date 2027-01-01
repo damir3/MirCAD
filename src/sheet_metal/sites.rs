@@ -40,10 +40,8 @@ pub(crate) fn sites(body: &Body, edges: &[usize], flip: bool) -> Result<Vec<Site
         .collect::<Result<_, _>>()?;
     for index in 0..found.len() {
         for end in 0..2 {
-            let corner = found[index].corner(end);
             let up = found[index].site.up;
-            // The corners of the two edges may be on the two sides of the sheet.
-            let near = |point: Vec3| magnitude(cross(point - corner, up)) <= TOUCH;
+            let near = |point: Vec3| found[index].across(end, point);
             let next = found.iter().enumerate().find_map(|(site, other)| {
                 (site != index && found[index].beyond[end] == Some(other.rim))
                     .then(|| (0..2).find(|&end| near(other.corner(end))))
@@ -58,10 +56,9 @@ pub(crate) fn sites(body: &Body, edges: &[usize], flip: bool) -> Result<Vec<Site
         }
         let twice = found[..index].iter().any(|other| {
             other.rim == found[index].rim
-                && [0, 1].into_iter().any(|end| {
-                    let gap = other.corner(end) - found[index].corner(0);
-                    magnitude(cross(gap, found[index].site.up)) <= TOUCH
-                })
+                && [0, 1]
+                    .into_iter()
+                    .any(|end| found[index].across(0, other.corner(end)))
         });
         if twice {
             return Err(TWICE.into());
@@ -138,6 +135,14 @@ fn between(sites: &[Site], own: [usize; 2], other: [usize; 2]) -> Option<(Facing
 impl Edge {
     fn corner(&self, end: usize) -> Vec3 {
         self.site.origin + self.site.along * (self.site.length * end as f64)
+    }
+
+    /// Whether a point is at an end of the edge, on either side of the sheet. One narrow side may go
+    /// on round bends to walls far away, so being in line with the end is not enough.
+    fn across(&self, end: usize, point: Vec3) -> bool {
+        let gap = point - self.corner(end);
+        magnitude(cross(gap, self.site.up)) <= TOUCH
+            && dot(gap, self.site.up).abs() <= self.site.thickness + TOUCH
     }
 }
 
