@@ -249,7 +249,35 @@ fn sheets_that_do_not_fit_say_why() {
     refused(all, "once");
     refused(
         crossed(sheets(), json!({ "clearance": -1.0 })),
-        "zero or more",
+        "more than -1.00 mm",
+    );
+}
+
+#[test]
+fn slots_can_hold_the_sheets_tight() {
+    // They are narrower, and as deep as half of the sheets, which come out flush.
+    let part = build(crossed(sheets(), json!({ "clearance": -0.1 })));
+    close(volume(&part, 1), 8000.0 - 1.8 * 20.0 * 2.0);
+    close(volume(&part, 2), 8000.0 - 1.8 * 20.0 * 2.0);
+    for [width, depth] in part.cross_slots[&20].crossings[0].slots {
+        close(width, 1.8);
+        close(depth, 20.0);
+    }
+
+    // At the end of a sheet the slot is open at the side, and leaves no thin strip there.
+    let part = build(crossed(
+        vec![along_x(1, 40.0), along_y(2, 99.0)],
+        json!({ "clearance": -0.1 }),
+    ));
+    close(volume(&part, 1), 8000.0 - 1.9 * 20.0 * 2.0);
+    close(volume(&part, 2), 8000.0 - 1.8 * 20.0 * 2.0);
+
+    // Sheets that cross at an angle.
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    let part = build(slanted(30.0, json!({ "clearance": -0.1 })));
+    close(
+        part.cross_slots[&20].crossings[0].slots[0][0],
+        (2.0 + 2.0 * sin) / cos - 0.2,
     );
 }
 

@@ -145,7 +145,8 @@ impl Part {
                 });
             }
             for (place, center) in row.centers().enumerate() {
-                let [tab, slot] = Block::tab_and_slot(site, sizes, &row, &facing, place, center)?;
+                let [tab, mut slot] =
+                    Block::tab_and_slot(site, sizes, &row, &facing, place, center)?;
                 let piece = |block, site: &Site, kind: &str| Piece {
                     site: site.clone(),
                     block,
@@ -157,8 +158,12 @@ impl Part {
                     strict: true,
                 };
                 if sizes.make.slots() {
-                    let piece = piece(slot, &facing.site, "slot");
                     let walls = walls_of(&mut read, self.body(wall.body)?)?;
+                    if sizes.clearance < 0.0 {
+                        let loose = slot.without([sizes.clearance; 2]);
+                        walls.open(&facing, &mut slot, &loose)?;
+                    }
+                    let piece = piece(slot, &facing.site, "slot");
                     if !walls.even(&facing, &slot)? {
                         return Err(format!(
                             "{} is where the wall has another thickness.",

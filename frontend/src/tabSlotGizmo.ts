@@ -21,10 +21,10 @@ const strip = 0.001;
 const below = (limit: number) => Math.floor(limit * 10 + 1e-6) / 10;
 const above = (limit: number) => Math.ceil(limit * 10 - 1e-6) / 10;
 
-/** The narrowest tab that has room for its corners, and whose slot has room for the cutter. */
+/** The narrowest tab that has room for its corners, and whose slot is wide enough and has room for the cutter. */
 function narrowest(step: TabSlotGizmoState['step']): number {
 	const { shape, cutter } = step.slotRelief;
-	return above(Math.max(least, cutsTabCorners(step) ? 2 * step.tabCorners.size : 0, relievesSlots(step) && shape === 'dogbone' ? cutter - 2 * step.clearance : 0));
+	return above(Math.max(least, strip - 2 * step.clearance, cutsTabCorners(step) ? 2 * step.tabCorners.size : 0, relievesSlots(step) && shape === 'dogbone' ? cutter - 2 * step.clearance : 0));
 }
 
 /** Arrows for both offsets, at the ends of the edge, and for the width of tabs, at the side of one. That of fingers follows from their number. */
@@ -34,7 +34,7 @@ export function tabSlotArrows({ joint, step }: TabSlotGizmoState): (ArrowHandle 
 	const start = new Vector3(...joint.start), along = new Vector3(...joint.along), out = new Vector3(...joint.out);
 	const count = step.count ?? 1, room = edge - before - after;
 	// Beside each of several tabs there has to be room for its slot.
-	const beside = count > 1 ? 2 * (step.clearance + cutterReach(step.slotRelief)) + strip : 0;
+	const beside = count > 1 ? 2 * Math.max(0, step.clearance + cutterReach(step.slotRelief)) + strip : 0;
 	const min = narrowest(step), fingers = step.layout === 'fingers';
 	// A width that is not given is half of the share of a tab at most.
 	const needed = fingers ? fingerParts(step.count ?? (step.ends === 'gaps' ? 1 : 2), step.ends) * Math.max(min, beside) : count * (step.width !== null ? step.width + beside : 2 * Math.max(min, beside));

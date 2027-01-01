@@ -17,7 +17,7 @@ import { readItemGroups, type ItemGroup } from './itemGroups';
 import { maxNestParts, nestTurns, type NestSheet, type NestTurns } from './nesting';
 import type { Toolset } from './mircadDocument';
 import { copySources } from './bodySources';
-import { defaultSheetRule, followsSheetRule, isSheetMetalFeature, readFromRule, readReliefFromRule, readSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, type FromRule, type Relief, type SheetCorner, type SheetRule } from './sheetRule';
+import { defaultSheetRule, followsSheetRule, isSheetMetalFeature, maxSheetSize, readFromRule, readReliefFromRule, readSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, type FromRule, type Relief, type SheetCorner, type SheetRule } from './sheetRule';
 import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type GlobalAxis, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
@@ -2189,7 +2189,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}), bodies, flip: feature.flip,
-				clearance: readFromRule(feature.clearance, 0), slotRelief: { shape: relief, cutter }, suppressed,
+				clearance: readFromRule(feature.clearance, -maxSheetSize), slotRelief: { shape: relief, cutter }, suppressed,
 			};
 		}
 		if (kind === 'tab_slot') {
@@ -2211,7 +2211,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}), joints, make, layout, ends, count, width, offsets: [offsets[0], offsets[1]],
-				protrusion, clearance: readFromRule(feature.clearance, 0), tabCorners: { shape: corner, size }, slotRelief: { shape: relief, cutter }, suppressed,
+				protrusion, clearance: readFromRule(feature.clearance, -maxSheetSize), tabCorners: { shape: corner, size }, slotRelief: { shape: relief, cutter }, suppressed,
 			};
 		}
 		if (kind === 'fillet' || kind === 'chamfer' || kind === 'flange' || kind === 'hem') {

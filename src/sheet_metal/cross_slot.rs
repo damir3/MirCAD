@@ -13,7 +13,8 @@ use super::flange::{End, Site};
 use super::reader::Reader;
 use super::tab_shape::{self, SlotRelief, TabCorners};
 use super::tab_slot::{
-    Beside, Block, Facing, MOST_LEAN, Shape, Walls, bounds, bounds_along, measure_within,
+    Beside, Block, Facing, MOST_LEAN, Shape, Walls, bounds, bounds_along, check_tight,
+    measure_within,
 };
 use super::{SMOOTH, TOUCH};
 use crate::emboss::Wall;
@@ -28,15 +29,16 @@ pub struct CrossSlotSizes {
     /// Cuts each sheet from its other side.
     #[serde(default)]
     pub flip: bool,
-    /// Between a sheet and each side of the slot it goes into.
+    /// Between a sheet and each side of the slot it goes into. Less than zero makes the slot tighter
+    /// than the sheet.
     pub clearance: f64,
     #[serde(default)]
     pub slot_relief: SlotRelief,
 }
 
 pub(crate) fn check(sizes: &CrossSlotSizes) -> Result<(), String> {
-    if !sizes.clearance.is_finite() || sizes.clearance < 0.0 {
-        return Err("The clearance must be zero or more.".into());
+    if !sizes.clearance.is_finite() {
+        return Err("The clearance must be finite.".into());
     }
     tab_shape::check(&TabCorners::default(), &sizes.slot_relief)
 }
@@ -173,6 +175,7 @@ impl Crossing {
     ) -> Result<CrossSlot, String> {
         let sheet = &self.layers[own];
         let clear = sizes.clearance;
+        check_tight(self.width(own), clear)?;
         let width = self.width(own) + 2.0 * clear;
         sizes.slot_relief.fit(f64::MAX, width)?;
         let way = self.line * if up { 1.0 } else { -1.0 };
@@ -195,8 +198,12 @@ impl Crossing {
             ends: [free; 2],
         };
         // Both slots go a little past the middle, so that there is the clearance between their ends.
+        // Tight slots hold the sheets by their sides only, so that the edges still come out flush.
         let block = Block {
-            along: [-0.5 * clear, end + sizes.slot_relief.reach()[0] + 1.0],
+            along: [
+                -0.5 * clear.max(0.0),
+                end + sizes.slot_relief.reach()[0] + 1.0,
+            ],
             up: [-0.5 * width, 0.5 * width],
             out: [0.0, sheet.thickness],
             shape: Shape::Slot(sizes.slot_relief),
@@ -233,6 +240,11 @@ impl CrossSlot {
         }
         let [[_, end], _] = bounds(site, &piece)?;
         Ok(Some([plain.up[1] - plain.up[0], end - plain.along[0]]))
+    }
+
+    /// The slot without its clearance.
+    pub fn loose(&self, clearance: f64) -> Block {
+        self.block.without([0.0, clearance])
     }
 
     /// What is left of the sheet beside the slot.

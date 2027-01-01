@@ -1,12 +1,14 @@
 import { flatFileName, bendRows, bendTableCsv, flatSize } from './bendTable';
 import { setBlocked, waitFor } from './blocked';
 import { download } from './browserFiles';
+import { cutPattern, dxfStarted } from './cutPath';
 import { button, element, input } from './dom';
 import { flatPatternDxf } from './flatDxf';
 import { mircadIcons } from './icons';
 import { faceIndex, flatPatternStep } from './modelInputs';
 import { sameFace } from './modelProtocol';
 import type { BodyPick, FacePick, FlatPattern, FlatPatternStep, ModelResult } from './modelProtocol';
+import { errorMessage } from './parameters';
 import type { Feature, FlatPatternFeature } from './project';
 import { RuleField } from './ruleField';
 import { ensureSheetRule, resolveSheetRule, validKFactor, withSheetRule } from './sheetRule';
@@ -262,9 +264,18 @@ export class FlatPatternController {
 
 	private save(kind: 'dxf' | 'csv', flat: FlatPattern): void {
 		const name = this.fileName(flat);
-		if (kind === 'dxf') download(flatPatternDxf(flat), `${name}.dxf`, 'image/vnd.dxf');
-		else download(bendTableCsv(flat), `${name} bends.csv`, 'text/csv');
-		this.workspace.show(kind === 'dxf' ? 'DXF download started.' : 'Bend table download started.');
+		const { documents: { project, parameterValues } } = this.workspace;
+		if (kind === 'csv') {
+			download(bendTableCsv(flat), `${name} bends.csv`, 'text/csv');
+			return this.workspace.show('Bend table download started.');
+		}
+		const { kerf } = resolveSheetRule(project.sheetRule, parameterValues).rule;
+		try {
+			download(flatPatternDxf(cutPattern(flat, kerf)), `${name}.dxf`, 'image/vnd.dxf');
+			this.workspace.show(dxfStarted(kerf));
+		} catch (error) {
+			this.workspace.show(errorMessage(error), true);
+		}
 	}
 
 	/** After the part; also after the body, when the part has patterns of several. */

@@ -5,8 +5,11 @@ import { partBodyMaterials } from '../bodySources';
 import type { MircadDocument } from '../mircadDocument';
 import { exportColor, exportSpec, type ExportPart } from '../modelExport';
 import { bendTableCsv } from '../bendTable';
+import { cutPattern } from '../cutPath';
 import { flatPatternDxf, sheetDxf } from '../flatDxf';
-import { laidPatterns, nestInput } from '../nestSketch';
+import { laidPatterns, nestInput, nestProblem } from '../nestSketch';
+import { errorMessage, parameterGraph } from '../parameters';
+import { resolveSheetRule } from '../sheetRule';
 import type { AssemblyExportFormat, AssemblyExportSpec, ExportedModel, FlatPattern, ImportedStepBody } from '../modelProtocol';
 import { toBase64 } from './base64';
 import { bodyNames, type PartGeometry, type PartSource } from './documentReport';
@@ -216,18 +219,32 @@ async function exportFlat(host: FileHost, format: 'dxf' | 'csv', source: PartSou
 		if (host.document().version !== version) throw new AgentError('version_conflict', 'The document changed while it was exported. Nothing was written. Try again.');
 		return made(contents, { version, part: { id: source.id, name: source.name }, ...of });
 	};
+	const { rule: { kerf }, error } = resolveSheetRule(source.project.sheetRule, parameterGraph(source.project.parameters).values);
+	if (error && format === 'dxf') throw new AgentError('invalid_operation', error);
+	const kerfReport = kerf > 0 ? { kerf, note: 'The outlines in the file are moved by half of the cut, outwards, and inwards in holes. The sizes given here are those of the parts.' } : {};
+	const cut = (pattern: FlatPattern, called?: string) => {
+		try {
+			return cutPattern(pattern, kerf, called);
+		} catch (error) {
+			throw new AgentError('invalid_operation', errorMessage(error));
+		}
+	};
 	if (flat) {
 		if (format === 'csv' && !flat.bends.length) throw new AgentError('invalid_operation', `${name(id)} has no bends to list.`);
-		return report(format === 'csv' ? bendTableCsv(flat) : flatPatternDxf(flat), { flatPattern: flatPatternReport(id, name(id), flat, partBodyMaterials(source.project)) });
+		const of = { flatPattern: flatPatternReport(id, name(id), flat, partBodyMaterials(source.project)) };
+		return format === 'csv' ? report(bendTableCsv(flat), of) : report(flatPatternDxf(cut(flat)), { ...of, ...kerfReport });
 	}
 	if (!sketch?.nest) throw new AgentError('not_found', `There is no ${format === 'csv' ? 'flat pattern' : 'flat pattern or nest'} ${id}. There are: ${known.join(', ')}.`);
 	const { nest } = sketch;
 	const laid = nest.parts.flatMap(({ pattern }) => flats.get(pattern) ?? []);
 	if (laid.length !== nest.parts.length) throw new AgentError('invalid_operation', `Flat patterns of ${sketch.name} are not built now, so it cannot be exported.`);
 	if (isOutdated(sketch, flats)) throw new AgentError('invalid_operation', `${sketch.name} is outdated: the part has changed since. Lay it out anew with edit_nest first.`);
+	const problem = nestProblem(nest, pattern => flats.get(pattern), name, kerf);
+	if (problem) throw new AgentError('invalid_operation', problem);
 	const layout = await host.nest(nestInput(nest, laid));
 	if (!layout) throw new AgentError('failed', 'The layout was given up. Try again.');
-	return report(sheetDxf(laidPatterns(layout.places, laid), nest.size), { nest: { id, name: sketch.name, size: nest.size, ...layoutReport(nest, layout) } });
+	const cuts = laid.map((flat, index) => cut(flat, name(nest.parts[index].pattern)));
+	return report(sheetDxf(laidPatterns(layout.places, cuts), nest.size), { nest: { id, name: sketch.name, size: nest.size, ...layoutReport(nest, layout) }, ...kerfReport });
 }
 
 export async function exportModel(host: FileHost, { format, part: wantedPart, assembly = false, bodies, plate = false, item }: ExportRequest, partSource: (id: number) => PartSource, geometry: Geometry): Promise<MadeFile> {

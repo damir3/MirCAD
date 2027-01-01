@@ -65,6 +65,7 @@ impl Part {
         step: &CrossSlotStep,
     ) -> Result<(Vec<ModelBody>, CrossSlotsMade), String> {
         cross_slot::check(&step.sizes)?;
+        let clearance = step.sizes.clearance;
         if step.bodies.len() < 2 {
             return Err(FEW.into());
         }
@@ -123,7 +124,11 @@ impl Part {
                     let (sheet, other) = (sheets[pair[own]], sheets[pair[1 - own]]);
                     let up = above[pair[own]] != step.sizes.flip;
                     let solid = &sheet.solid.body;
-                    let slot = crossing.slot(own, up, solid, &step.sizes)?;
+                    let mut slot = crossing.slot(own, up, solid, &step.sizes)?;
+                    if clearance < 0.0 {
+                        let loose = slot.loose(clearance);
+                        walls_of(&mut read, sheet)?.open(&slot.facing, &mut slot.block, &loose)?;
+                    }
                     let called = format!("The slot in Body #{} for Body #{}", sheet.id, other.id);
                     let beside = slot.beside(walls_of(&mut read, sheet)?)?;
                     let size = slot.size(solid)?.filter(|_| !beside.bent).ok_or_else(|| {
@@ -164,8 +169,23 @@ impl Part {
                 Ok(body)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        for Pair { sheets: [a, b], .. } in &pairs {
-            if let Some(left) = both(&bodies[*a], &bodies[*b])?
+        for &Pair { sheets: [a, b], .. } in &pairs {
+            let mut left = both(&bodies[a], &bodies[b])?;
+            if clearance < 0.0 {
+                // What tight slots are to hold is in the way on purpose.
+                let ids = [a, b].map(|sheet| sheets[sheet].id);
+                for (sheet, slot, other, ..) in &slots {
+                    if ids.contains(&sheets[*sheet].id)
+                        && ids.contains(other)
+                        && let Some(body) = left
+                    {
+                        let loose = slot.loose(clearance).body(&slot.facing.site)?;
+                        left = boolean(body, loose, BooleanOp::Subtract)
+                            .map_err(at("Find where sheets cross"))?;
+                    }
+                }
+            }
+            if let Some(left) = left
                 && volume(&left)? > 1e-6
             {
                 return Err(LEFT_IN.into());

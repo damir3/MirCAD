@@ -25,12 +25,12 @@ const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 test('crossing sheets are saved whole, and broken ones are refused', () => {
 	const own = cross({ name: 'Grid', bodies: [3, 1, 2], flip: true, clearance: 0.2, slotRelief: { shape: 'rounded', cutter: 1 }, expressions: { 'cross-slot-clearance': '0.1 * 2' } } as Partial<CrossSlotFeature>);
-	for (const feature of [cross(), own]) {
+	for (const feature of [cross(), own, cross({ clearance: -0.075 })]) {
 		assert.deepEqual(plain(readProject(JSON.stringify(part(feature))).features.at(-1)), plain(feature));
 	}
 	assert.doesNotThrow(() => readProject(JSON.stringify(part(cross()))));
 	for (const changes of [
-		{ bodies: [] }, { bodies: [1] }, { bodies: [1, 1] }, { bodies: [1, 77] }, { bodies: null }, { flip: 'yes' }, { clearance: -1 }, { clearance: undefined },
+		{ bodies: [] }, { bodies: [1] }, { bodies: [1, 1] }, { bodies: [1, 77] }, { bodies: null }, { flip: 'yes' }, { clearance: -1e7 }, { clearance: '-1' }, { clearance: undefined },
 		{ slotRelief: null }, { slotRelief: { shape: 'square', cutter: 2 } }, { slotRelief: { shape: 'dogbone', cutter: 0 } },
 	]) assert.throws(() => readProject(JSON.stringify(part(cross(changes as never)))), undefined, JSON.stringify(changes));
 });
@@ -46,7 +46,7 @@ test('crossing sheets tell their inputs, name, toolset and rule', () => {
 	assert.equal(crossSlotStep(ruled).clearance, 0.25);
 	const resolve = (expressions: Record<string, string>) => resolvePartFeature({ sheetRule: defaultSheetRule() }, { ...own, expressions }, new Map([['w', 0.5]]));
 	assert.equal((resolve({ 'cross-slot-cutter': 'w * 3' }).feature as CrossSlotFeature).slotRelief.cutter, 1.5);
-	assert.match(resolve({ 'cross-slot-clearance': '-w' }).error!, /at least 0/);
+	assert.equal((resolve({ 'cross-slot-clearance': '-w' }).feature as CrossSlotFeature).clearance, -0.5);
 	const made = (...widths: number[]): CrossSlotMade => ({ warnings: [], crossings: widths.map(width => ({ bodies: [1, 2], middle: [0, 0, 0], line: [0, 0, 1], angle: 90, slots: [[2.2, 20], [width, 20]] })) });
 	assert.equal(crossSlotSummary(made(2.2)), '1 crossing · slots 2.2 mm wide');
 	assert.equal(crossSlotSummary(made(2.2, 3.2)), '2 crossings · slots 2.2–3.2 mm wide');

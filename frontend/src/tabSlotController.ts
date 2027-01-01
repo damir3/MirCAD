@@ -6,7 +6,7 @@ import { defaultSlotRelief, defaultTabCorners, maxTabs, sameEdgePick, sameFacePi
 import type { BodyPick, EdgePick, FacePick, ModelResult, FingerEnds, SlotReliefShape, TabCornerShape, TabLayout, TabSlotMade, TabSlotMake, TabSlotStep } from './modelProtocol';
 import { cutsTabCorners, relievesSlots, type Feature, type TabSlotFeature } from './project';
 import { RuleField } from './ruleField';
-import { ensureSheetRule, minSheetSize, resolveSheetRule, validFlangeOffset, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
+import { ensureSheetRule, minSheetSize, resolveSheetRule, validClearance, validFlangeOffset, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
 import type { TabSlotGizmoKey } from './tabSlotGizmo';
 import type { SelectionMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -259,7 +259,7 @@ export class TabSlotController {
 		if (width !== null && !validSheetSize(width)) return `Enter a width of at least ${minSheetSize} mm.`;
 		if (!offsets.every(validFlangeOffset)) return 'Enter offsets of zero or more.';
 		if (!validProtrusion(protrusion)) return 'Enter how far the tabs come out of the wall.';
-		if (clearance !== null && !validFlangeOffset(clearance)) return 'Enter a clearance of zero or more.';
+		if (clearance !== null && !validClearance(clearance)) return 'Enter a clearance. It may be less than zero.';
 		const { make, tabCorners, slotRelief } = this.shapes();
 		if (!validSheetSize(tabCorners.size)) return `Enter a corner size of at least ${minSheetSize} mm.`;
 		if (!validSheetSize(slotRelief.cutter)) return `Enter a cutter diameter of at least ${minSheetSize} mm.`;

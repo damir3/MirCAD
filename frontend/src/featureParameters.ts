@@ -5,7 +5,7 @@ import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances
 import { maxAlignAngle, maxAlignOffset } from './align';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
-import { minSheetSize, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
+import { minSheetSize, validClearance, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
 import { threadError } from './threadParameters';
 import { cutsTabCorners, relievesSlots, revolutionAngles, sheetSources, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
@@ -81,13 +81,13 @@ export function featureInputs(feature: Feature): NumericInput[] {
 				...(feature.width === null || feature.layout === 'fingers' ? [] : [scalar('tab-slot-width', feature, 'width', minSheetSize)]),
 				...(['tab-slot-offset-start', 'tab-slot-offset-end'] as const).map((id, end): NumericInput => ({ id, min: 0, assign: value => { feature.offsets[end] = value; } })),
 				scalar('tab-slot-protrusion', feature, 'protrusion'),
-				...(feature.clearance === null ? [] : [scalar('tab-slot-clearance', feature, 'clearance', 0)]),
+				...(feature.clearance === null ? [] : [scalar('tab-slot-clearance', feature, 'clearance')]),
 				...(cutsTabCorners(feature) ? [scalar('tab-slot-corner-size', feature.tabCorners, 'size', minSheetSize)] : []),
 				...(relievesSlots(feature) ? [scalar('tab-slot-cutter', feature.slotRelief, 'cutter', minSheetSize)] : []),
 			];
 		case 'cross_slot':
 			return [
-				...(feature.clearance === null ? [] : [scalar('cross-slot-clearance', feature, 'clearance', 0)]),
+				...(feature.clearance === null ? [] : [scalar('cross-slot-clearance', feature, 'clearance')]),
 				...(feature.slotRelief.shape === 'none' ? [] : [scalar('cross-slot-cutter', feature.slotRelief, 'cutter', minSheetSize)]),
 			];
 		case 'bend':
@@ -294,9 +294,9 @@ function invalidDimensions(feature: Feature): string | undefined {
 			&& (feature.radius === null || validSheetSize(feature.radius)) && (feature.gap === null || validFlangeOffset(feature.gap)) ? undefined : 'Invalid Hem dimensions.';
 		case 'tab_slot': return (feature.count === null || validTabCount(feature.count)) && (feature.width === null || validSheetSize(feature.width))
 			&& feature.offsets.every(validFlangeOffset) && validProtrusion(feature.protrusion)
-			&& (feature.clearance === null || validFlangeOffset(feature.clearance))
+			&& (feature.clearance === null || validClearance(feature.clearance))
 			&& validSheetSize(feature.tabCorners.size) && validSheetSize(feature.slotRelief.cutter) ? undefined : 'Invalid Tab & Slot dimensions.';
-		case 'cross_slot': return (feature.clearance === null || validFlangeOffset(feature.clearance)) && validSheetSize(feature.slotRelief.cutter) ? undefined : 'Invalid Cross Slots dimensions.';
+		case 'cross_slot': return (feature.clearance === null || validClearance(feature.clearance)) && validSheetSize(feature.slotRelief.cutter) ? undefined : 'Invalid Cross Slots dimensions.';
 		case 'bend': return validFlangeAngle(feature.angle) && (feature.radius === null || validSheetSize(feature.radius))
 			&& (feature.kFactor === null || validKFactor(feature.kFactor)) ? undefined : 'Invalid Bend dimensions.';
 		case 'flange': return validSheetSize(feature.length) && validFlangeAngle(feature.angle) && feature.offsets.every(validFlangeOffset)

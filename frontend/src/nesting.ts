@@ -95,7 +95,8 @@ function swept(segment: OutlineSegment): number {
 	return (6 * cross(p0, p1) + 3 * cross(p0, p2) + cross(p0, p3) + 3 * cross(p1, p2) + 3 * cross(p1, p3) + 6 * cross(p2, p3)) / 10;
 }
 
-const loopArea = (segments: readonly OutlineSegment[]) => segments.reduce((sum, segment) => sum + swept(segment), 0) / 2;
+/** The area within a closed loop, less than zero when it runs clockwise. */
+export const loopArea = (segments: readonly OutlineSegment[]) => segments.reduce((sum, segment) => sum + swept(segment), 0) / 2;
 
 /** The area of a flat part without its holes. */
 export function outlineArea({ outer, holes }: Outline): number {

@@ -31,6 +31,8 @@ const PITCH: f64 = 15.0;
 const WIDTH: f64 = 5.0;
 /// How far off a wall is looked for, in thicknesses of the sheet.
 const REACH: f64 = 2.0;
+/// How far past the side of a slot the wall is looked for, in mm.
+const PAST: f64 = 10.0 * TOUCH;
 /// Between two walls of one sheet, in mm: those that touch would be one.
 pub(crate) const CLEAR: f64 = 0.01;
 /// How close to a bend a slot may be warped by it, in thicknesses of the wall.
@@ -112,7 +114,7 @@ pub struct TabSlotSizes {
     pub offsets: [f64; 2],
     /// How far the tabs come out of the other side of the wall. Less than zero stays inside it.
     pub protrusion: f64,
-    /// Between a tab and each side of its slot.
+    /// Between a tab and each side of its slot. Less than zero makes the slot tighter than the tab.
     pub clearance: f64,
     #[serde(default)]
     pub tab_corners: TabCorners,
@@ -150,10 +152,21 @@ pub(crate) fn check(sizes: &TabSlotSizes) -> Result<(), String> {
     if !sizes.protrusion.is_finite() {
         return Err("The protrusion must be finite.".into());
     }
-    if !sizes.clearance.is_finite() || sizes.clearance < 0.0 {
-        return Err("The clearance must be zero or more.".into());
+    if !sizes.clearance.is_finite() {
+        return Err("The clearance must be finite.".into());
     }
     tab_shape::check(&sizes.tab_corners, &sizes.slot_relief)
+}
+
+/// Whether a clearance below zero leaves something of a slot for what is `narrow` wide.
+pub(super) fn check_tight(narrow: f64, clearance: f64) -> Result<(), String> {
+    if narrow + 2.0 * clearance < SHORT {
+        return Err(format!(
+            "Nothing is left of the slots. The clearance must be more than {:.2} mm.",
+            -0.5 * narrow
+        ));
+    }
+    Ok(())
 }
 
 /// The tabs along one edge.
@@ -176,8 +189,8 @@ impl Row {
         if room < SHORT {
             return Err(NO_ROOM.into());
         }
-        // Between slots, something of the wall must be left.
-        let apart = 2.0 * sizes.slots_go_past() + SHORT;
+        // Between slots, something of the wall must be left, and tabs must not touch either.
+        let apart = 2.0 * sizes.slots_go_past().max(0.0) + SHORT;
         if sizes.layout == TabLayout::Fingers {
             return Self::fingers(sizes, room, thickness, apart);
         }
@@ -315,6 +328,7 @@ impl Block {
             corners.fit(row.width, length)?;
         }
         if sizes.make.slots() {
+            check_tight(row.width.min(across[1] - across[0]), clear)?;
             relief.fit(row.width + 2.0 * clear, across[1] - across[0] + 2.0 * clear)?;
         }
         let last = place + 1 == row.count as usize;
@@ -335,6 +349,16 @@ impl Block {
                 open,
             },
         ])
+    }
+
+    /// This slot without its clearance along the edge and up.
+    pub fn without(&self, [along, up]: [f64; 2]) -> Self {
+        let sides = |[from, to]: [f64; 2], clear: f64| [from + clear, to - clear];
+        Self {
+            along: sides(self.along, along),
+            up: sides(self.up, up),
+            ..*self
+        }
     }
 
     fn relief(&self) -> SlotRelief {
@@ -845,6 +869,35 @@ impl<'a> Walls<'a> {
         }
         let depth = depth_at(reader, site, front)?;
         Ok(depth.is_some_and(|depth| (depth - facing.thickness).abs() <= TOUCH))
+    }
+
+    /// Lets a slot that is tighter than `loose`, the one without clearance, out again at the sides
+    /// where the wall ends with that one. It is open there, and would leave a thin strip.
+    pub fn open(&mut self, facing: &Facing, slot: &mut Block, loose: &Block) -> Result<(), String> {
+        let Self(reader) = self;
+        let site = &facing.site;
+        let sides = [loose.along, loose.up];
+        let middle = sides.map(|[from, to]| 0.5 * (from + to));
+        for (axis, end) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let out = if end == 0 { -1.0 } else { 1.0 };
+            let side = sides[axis][end];
+            let own = if axis == 0 {
+                &mut slot.along[end]
+            } else {
+                &mut slot.up[end]
+            };
+            if (side - *own) * out <= 0.0 {
+                continue;
+            }
+            let mut past = middle;
+            past[axis] = side + out * PAST;
+            let point =
+                site.origin + site.along * past[0] + site.up * past[1] + site.out * facing.front;
+            if !on_any(reader, &facing.faces, point)? {
+                *own = side;
+            }
+        }
+        Ok(())
     }
 
     /// What is left of the wall beside a slot.

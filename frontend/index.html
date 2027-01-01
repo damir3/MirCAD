@@ -1980,11 +1980,11 @@
                   <span>mm</span>
                 </span>
               </div>
-              <div class="inspector-param-row" title="Between a tab and its slot, on each side">
+              <div class="inspector-param-row" title="Between a tab and its slot, on each side. Less than zero makes the slot tighter. What a laser burns away goes into Cut Width of the Sheet Metal Rule, or is taken off here, not both.">
                 <label class="inspector-param-label" for="tab-slot-clearance">Clearance</label>
                 <button id="tab-slot-clearance-rule" class="mircad-rule-link" type="button" aria-label="Clearance from the rule" aria-pressed="false">Rule</button>
                 <span class="inspector-value-group mircad-unit-input">
-                  <input id="tab-slot-clearance" class="mircad-field" type="number" min="0" step="any" value="0.1" required>
+                  <input id="tab-slot-clearance" class="mircad-field" type="number" step="any" value="0.1" required>
                   <span>mm</span>
                 </span>
               </div>
@@ -2031,11 +2031,11 @@
                 <span class="inspector-param-label">First Sheet</span>
                 <div id="cross-slot-side" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="First Sheet"></div>
               </div>
-              <div class="inspector-param-row" title="Between a sheet and its slot, on each side">
+              <div class="inspector-param-row" title="Between a sheet and its slot, on each side. Less than zero makes the slot tighter. What a laser burns away goes into Cut Width of the Sheet Metal Rule, or is taken off here, not both.">
                 <label class="inspector-param-label" for="cross-slot-clearance">Clearance</label>
                 <button id="cross-slot-clearance-rule" class="mircad-rule-link" type="button" aria-label="Clearance from the rule" aria-pressed="false">Rule</button>
                 <span class="inspector-value-group mircad-unit-input">
-                  <input id="cross-slot-clearance" class="mircad-field" type="number" min="0" step="any" value="0.1" required>
+                  <input id="cross-slot-clearance" class="mircad-field" type="number" step="any" value="0.1" required>
                   <span>mm</span>
                 </span>
               </div>
@@ -2334,10 +2334,17 @@
                         <span>mm</span>
                       </span>
                     </div>
-                    <div class="inspector-param-row" title="Between a tab and its slot, on each side">
+                    <div class="inspector-param-row" title="Between a tab and its slot, on each side. Less than zero makes the slot tighter. What a laser burns away goes into Cut Width of the Sheet Metal Rule, or is taken off here, not both.">
                       <label class="inspector-param-label" for="sheet-rule-clearance">Slot Clearance</label>
                       <span class="inspector-value-group mircad-unit-input">
-                        <input id="sheet-rule-clearance" class="mircad-field" data-popup="off" type="number" min="0" step="any" value="0.1" required>
+                        <input id="sheet-rule-clearance" class="mircad-field" data-popup="off" type="number" step="any" value="0.1" required>
+                        <span>mm</span>
+                      </span>
+                    </div>
+                    <div class="inspector-param-row" title="How wide a laser cuts. DXF files of flat patterns and nests get outlines moved by half of it, so that parts come out as drawn. Leave it at 0 if the software of the laser does that.">
+                      <label class="inspector-param-label" for="sheet-rule-kerf">Cut Width</label>
+                      <span class="inspector-value-group mircad-unit-input">
+                        <input id="sheet-rule-kerf" class="mircad-field" data-popup="off" type="number" min="0" step="any" value="0" required>
                         <span>mm</span>
                       </span>
                     </div>

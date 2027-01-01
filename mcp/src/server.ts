@@ -108,7 +108,7 @@ const partOperation = z.discriminatedUnion('op', [
 		unset: z.array(z.string()).optional().describe('Optional fields to take away.'),
 	}).describe('Changes the settings of an operation of the timeline.'),
 	z.strictObject({
-		op: z.literal('set_sheet_rule'), thickness: ruleNumber, radius: ruleNumber, kFactor: ruleNumber, gap: ruleNumber, clearance: ruleNumber,
+		op: z.literal('set_sheet_rule'), thickness: ruleNumber, radius: ruleNumber, kFactor: ruleNumber, gap: ruleNumber, clearance: ruleNumber, kerf: ruleNumber,
 		corner: z.enum(['miter', 'overlap', 'open']).optional(), cornerRelief: relief, bendRelief: relief,
 		material: materialChoice.optional().describe('What the sheets are made of, as in set_material. Brushed Aluminum for a new rule.'),
 	}).describe('Sheet metal: the material, thickness, bend radius and other values that all sheet metal operations of the part take unless they have their own. describe_operations with kinds ["sheet_metal"] explains them.'),

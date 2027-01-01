@@ -127,6 +127,8 @@ test('tabs and slots follow the rule until they are given their own values', asy
 	await check(0.1);
 	part.project.sheetRule!.clearance = 0.25;
 	await check(0.25);
+	part.project.sheetRule!.clearance = -0.075;
+	await check(-0.075);
 	own.clearance = 0;
 	await check(0);
 	Object.assign(own, { count: 3, width: 8 });
@@ -202,10 +204,11 @@ test('tabs and slots are saved whole, and broken ones are refused', async () => 
 	}
 	const broken = (changes: object) => () => readProject(JSON.stringify(shelf({ ...own, expressions: undefined, ...changes } as Feature).project));
 	assert.doesNotThrow(broken({}));
+	assert.doesNotThrow(broken({ clearance: -0.075 }));
 	for (const changes of [
 		{ joints: [] }, { joints: [joint, joint] }, { joints: [{ edge: joint.edge }] }, { joints: [{ edge: joint.edge, wall: null }] },
 		{ joints: [{ ...joint, wall: { ...joint.wall, body: 77 } }] }, { make: 'all' }, { layout: 'box' }, { ends: 'none' }, { count: 0 }, { count: 1.5 }, { count: 201 }, { width: 0 },
-		{ offsets: [1] }, { offsets: [-1, 0] }, { protrusion: null }, { clearance: -1 }, { clearance: undefined },
+		{ offsets: [1] }, { offsets: [-1, 0] }, { protrusion: null }, { clearance: -1e7 }, { clearance: '-1' }, { clearance: undefined },
 		{ tabCorners: { shape: 'round', size: 1 } }, { tabCorners: { shape: 'none', size: 0 } }, { slotRelief: { shape: 'dogbone' } }, { slotRelief: { shape: 'square', cutter: 2 } },
 	]) assert.throws(broken(changes), undefined, JSON.stringify(changes));
 });
@@ -245,8 +248,9 @@ test('the arrows stand at a tab and at the ends of the edge, and stop where no m
 	// The kernel takes the values at the limits, and none that is more than a tenth past them.
 	const reliefs: SlotRelief[] = [{ shape: 'none', cutter: 2 }, { shape: 'dogbone', cutter: 2 }, { shape: 'rounded', cutter: 2 }];
 	const tabCorners = { shape: 'chamfer', size: 1.5 } as const;
-	for (const slotRelief of reliefs) for (const sizes of [{ count: 1, width: 10 }, { count: 3, width: 10 }, { count: 3, width: null }, { count: null, width: 10 }, { count: null, width: null }]) {
-		const given = { ...sizes, slotRelief, tabCorners, offsets: [5, 5] as [number, number] };
+	for (const clearance of [0.1, -0.1]) for (const slotRelief of reliefs) for (const sizes of [{ count: 1, width: 10 }, { count: 3, width: 10 }, { count: 3, width: null }, { count: null, width: 10 }, { count: null, width: null }]) {
+		// A cutter of 2 mm does not go into a slot that is tighter than the sheet.
+		const given = { ...sizes, clearance, slotRelief: { ...slotRelief, cutter: 1.5 }, tabCorners, offsets: [5, 5] as [number, number] };
 		const [{ min: thinnest, max: widest }, { max: farthest }] = arrows(given).arrows as Required<ReturnType<typeof tabSlotArrows>[number]>[];
 		const label = JSON.stringify(given);
 		for (const [fits, beyond] of [[{ width: widest }, { width: widest + 0.11 }], [{ width: thinnest }, { width: thinnest - 0.11 }], [{ offsets: [farthest, 5] }, { offsets: [farthest + 0.11, 5] }]] as [Partial<TabSlotStep>, Partial<TabSlotStep>][]) {
@@ -261,8 +265,8 @@ test('fingers have arrows for the offsets alone, which stop where the fingers ge
 	const { edge } = await lower();
 	const { steps } = await build(shelf());
 	const reliefs: SlotRelief[] = [{ shape: 'none', cutter: 2 }, { shape: 'dogbone', cutter: 2 }, { shape: 'rounded', cutter: 2 }];
-	for (const slotRelief of reliefs) for (const ends of ['gaps', 'fingers'] as const) for (const count of [2, 3]) {
-		const given: Partial<TabSlotStep> = { layout: 'fingers', ends, count, slotRelief, tabCorners: { shape: 'chamfer', size: 1.5 }, offsets: [5, 5] };
+	for (const clearance of [0.1, -0.1]) for (const slotRelief of reliefs) for (const ends of ['gaps', 'fingers'] as const) for (const count of [2, 3]) {
+		const given: Partial<TabSlotStep> = { layout: 'fingers', ends, count, clearance, slotRelief: { ...slotRelief, cutter: 1.5 }, tabCorners: { shape: 'chamfer', size: 1.5 }, offsets: [5, 5] };
 		const { joints: [joint] } = found(steps, edge, given);
 		const arrows = tabSlotArrows({ joint, step: { ...tabSlotStep(tabs([], { clearance: 0.1 })), ...given } });
 		assert.deepEqual(arrows.map(({ key }) => key), ['start', 'end']);
@@ -276,7 +280,9 @@ test('a rule saved before there were slots gets a clearance', () => {
 	const project = plain(shelf().project);
 	delete (project.sheetRule as Partial<typeof project.sheetRule>)!.clearance;
 	assert.equal(readProject(JSON.stringify(project)).sheetRule!.clearance, 0.1);
-	project.sheetRule!.clearance = -1;
+	project.sheetRule!.clearance = -0.075;
+	assert.equal(readProject(JSON.stringify(project)).sheetRule!.clearance, -0.075);
+	project.sheetRule!.clearance = -1e7;
 	assert.throws(() => readProject(JSON.stringify(project)), /rule/);
 });
 
@@ -303,7 +309,8 @@ test('tabs and slots tell their inputs, name, toolset and dependents', async () 
 	const resolve = (expressions: Record<string, string>) => resolvePartFeature({ sheetRule: defaultSheetRule() }, { ...own, expressions }, new Map([['w', 7]]));
 	const resolved = resolve({ 'tab-slot-count': 'w / 2', 'tab-slot-protrusion': '-w', 'tab-slot-offset-end': 'w' }).feature as TabSlotFeature;
 	assert.deepEqual([resolved.count, resolved.protrusion, resolved.offsets], [4, -7, [0, 7]]);
-	assert.match(resolve({ 'tab-slot-clearance': '-w' }).error!, /at least 0/);
+	assert.equal((resolve({ 'tab-slot-clearance': '-w / 70' }).feature as TabSlotFeature).clearance, -0.1);
+	assert.match(resolve({ 'tab-slot-offset-end': '-w' }).error!, /at least 0/);
 	assert.match(resolve({ 'tab-slot-count': 'w * 100' }).error!, /200/);
 
 	assert.deepEqual([tabSlotBodies(feature), tabSlotBodies(tabs([joint], { make: 'tabs' })), tabSlotBodies(tabs([joint], { make: 'slots' }))], [[4, 3], [4], [3]]);

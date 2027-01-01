@@ -11,7 +11,7 @@ import { mapSketchExpressions, parameterGraph, readParameters, renameExpression,
 import { laidPatterns, nestDefaults, nestInput, nestPlane, nestProblem, nestSnapshot, nestStamp } from '../nestSketch';
 import type { NestInput, NestLayout } from '../nesting';
 import { isFlatPatternBody, nextItemId, openUnfolds, planDeletion, readProjectData, withCopyNames, type DeletionPlan, type Feature, type Nest, type Project, type SketchFeature, type TabSlotDraft } from '../project';
-import { defaultSheetRule, ensureSheetRule, firstSheetRule, giveSheetMaterial, setSheetMaterial } from '../sheetRule';
+import { defaultSheetRule, ensureSheetRule, firstSheetRule, giveSheetMaterial, resolveSheetRule, setSheetMaterial } from '../sheetRule';
 import { markerAfterDeletion, removeFromProject } from '../projectDeletion';
 import { activeFeatureCount, type PlacedSketch, type TimelineMarker } from '../partBuildService';
 import { meshSketchPlane } from '../meshInputs';
@@ -484,7 +484,7 @@ export class PartDraft {
 		const known = [...flats.keys()].map(id => `${id} (${this.context.bodyName(this.project, id)})`).join(', ') || 'none';
 		const lost = wanted.parts.find(part => part.quantity > 0 && !flats.has(part.pattern));
 		if (lost) throw new Error(`There is no flat pattern ${lost.pattern} here. Flat patterns: ${known}.`);
-		const problem = nestProblem(wanted, pattern, String);
+		const problem = nestProblem(wanted, pattern, String, resolveSheetRule(this.project.sheetRule, this.values).rule.kerf);
 		if (problem) throw new Error(problem);
 		const settings = { ...wanted, parts: wanted.parts.filter(({ quantity }) => quantity > 0) };
 		const laid = settings.parts.map(part => flats.get(part.pattern)!);

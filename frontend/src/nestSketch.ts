@@ -11,7 +11,7 @@ export const nestDefaults = { size: [250, 250] as [number, number], gap: 1, marg
 const beside = 20;
 
 /** What keeps parts from being laid out, if anything does. */
-export function nestProblem({ parts, size: [width, height], gap, margin }: Omit<Nest, 'made'>, pattern: (id: number) => FlatPattern | undefined, name: (id: number) => string): string | undefined {
+export function nestProblem({ parts, size: [width, height], gap, margin }: Omit<Nest, 'made'>, pattern: (id: number) => FlatPattern | undefined, name: (id: number) => string, kerf = 0): string | undefined {
 	if (parts.some(({ quantity }) => !Number.isInteger(quantity) || quantity < 0)) return 'Enter whole quantities.';
 	const total = parts.reduce((sum, { quantity }) => sum + quantity, 0);
 	if (!total) return 'Enter how many parts to lay out.';
@@ -23,6 +23,7 @@ export function nestProblem({ parts, size: [width, height], gap, margin }: Omit<
 	if (rest.some(thickness => Math.abs(thickness - first) > 1e-6)) return 'These parts are of different thickness, so they cannot be cut from one sheet.';
 	if (!(width > 0 && height > 0 && Number.isFinite(width + height))) return 'Enter a sheet size above 0.';
 	if (!(gap >= 0 && margin >= 0 && Number.isFinite(gap + margin))) return 'Enter a gap and a margin of 0 or more.';
+	if (gap < kerf) return `Enter a gap of at least ${Number(kerf.toFixed(3))} mm, the Cut Width of the Sheet Metal Rule.`;
 	if (2 * margin >= Math.min(width, height)) return 'The margins leave no room on the sheet.';
 }
 

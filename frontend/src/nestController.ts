@@ -1,13 +1,16 @@
 import { flatSize, sheetFileName } from './bendTable';
 import { setBlocked, waitFor } from './blocked';
 import { download } from './browserFiles';
+import { cutPattern, dxfStarted } from './cutPath';
 import { button, element, input, segmented } from './dom';
 import { sheetDxf } from './flatDxf';
 import type { FlatPattern, SketchPlane } from './modelProtocol';
 import type { NestRunner } from './nestRunner';
 import { laidPatterns, nestDefaults, nestInput, nestOutdated, nestPlane, nestProblem, nestSnapshot, nestStamp } from './nestSketch';
 import { maxNestParts, type NestLayout, type NestTurns } from './nesting';
+import { errorMessage } from './parameters';
 import type { Nest, SketchFeature } from './project';
+import { resolveSheetRule } from './sheetRule';
 import type { SketchResolver } from './sketchResolver';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -136,6 +139,12 @@ export class NestController {
 		return { pattern, name, size, quantity: field };
 	}
 
+	/** How wide the sheet is cut. */
+	private kerf(): number {
+		const { project, parameterValues } = this.workspace.documents;
+		return resolveSheetRule(project.sheetRule, parameterValues).rule.kerf;
+	}
+
 	/** What the panel asks for, or what is wrong with it. */
 	private draft(): { nest: Omit<Nest, 'made'>; flats: FlatPattern[] } | string {
 		const { workspace, fields } = this;
@@ -143,7 +152,7 @@ export class NestController {
 		const parts = this.rows.map(({ pattern, quantity }) => ({ pattern, quantity: quantity.valueAsNumber }));
 		const nest = { parts, size: [width, height] as [number, number], gap, margin, turns: this.turns.value };
 		const wanted = parts.filter(({ quantity }) => quantity > 0);
-		return nestProblem(nest, this.pattern, id => workspace.bodyName(id)) ?? { nest: { ...nest, parts: wanted }, flats: wanted.map(({ pattern }) => this.pattern(pattern)!) };
+		return nestProblem(nest, this.pattern, id => workspace.bodyName(id), this.kerf()) ?? { nest: { ...nest, parts: wanted }, flats: wanted.map(({ pattern }) => this.pattern(pattern)!) };
 	}
 
 	private close(): void {
@@ -218,8 +227,14 @@ export class NestController {
 		const { preview } = this;
 		if (!preview?.layout || this.dxf.disabled) return;
 		const { nest, flats, layout } = preview;
-		download(sheetDxf(laidPatterns(layout.places, flats), nest.size), `${sheetFileName(this.workspace.documents.activePartName, flats[0], nest.size)}.dxf`, 'image/vnd.dxf');
-		this.workspace.show('DXF download started.');
+		const { workspace } = this, kerf = this.kerf();
+		try {
+			const cuts = flats.map((flat, index) => cutPattern(flat, kerf, workspace.bodyName(nest.parts[index].pattern)));
+			download(sheetDxf(laidPatterns(layout.places, cuts), nest.size), `${sheetFileName(workspace.documents.activePartName, flats[0], nest.size)}.dxf`, 'image/vnd.dxf');
+			workspace.show(dxfStarted(kerf));
+		} catch (error) {
+			workspace.show(errorMessage(error), true);
+		}
 	}
 
 	private async apply(): Promise<void> {

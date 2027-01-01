@@ -25,6 +25,8 @@ export interface SheetRule {
 	gap: number;
 	/** Between a tab and its slot, on each side. */
 	clearance: number;
+	/** How wide a laser cuts. Files for it have outlines moved by half of that. */
+	kerf: number;
 	corner: SheetCorner;
 	cornerRelief: Relief;
 	bendRelief: Relief;
@@ -37,7 +39,7 @@ export interface SheetRule {
 export type FromRule = number | null;
 
 export const defaultSheetRule = (): SheetRule => ({
-	thickness: 2, radius: 2, kFactor: 0.44, gap: 1, clearance: 0.1, corner: 'miter',
+	thickness: 2, radius: 2, kFactor: 0.44, gap: 1, clearance: 0.1, kerf: 0, corner: 'miter',
 	cornerRelief: { shape: 'none', size: 2 }, bendRelief: { shape: 'none', size: 2 },
 });
 
@@ -56,6 +58,9 @@ export const validFlangeOffset = (value: unknown): value is number => size(value
 /** How far tabs come out of a wall, or stay back in it. */
 export const validProtrusion = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= maxSheetSize;
 
+/** Between a tab or a sheet and its slot. Less than zero makes the slot tighter, for cuts that take some of the material with them. */
+export const validClearance = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= maxSheetSize;
+
 /** From the inner side of the sheet to the outer. */
 export const validKFactor = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 1;
 
@@ -65,7 +70,8 @@ export const sheetRuleFields: readonly { id: string; label: string; min: number;
 	{ id: 'sheet-rule-radius', label: 'Bend Radius', min: minSheetSize, max: maxSheetSize, get: rule => rule.radius, set: (rule, value) => { rule.radius = value; } },
 	{ id: 'sheet-rule-k-factor', label: 'K Factor', min: 0, max: 1, get: rule => rule.kFactor, set: (rule, value) => { rule.kFactor = value; } },
 	{ id: 'sheet-rule-gap', label: 'Miter Gap', min: 0, max: maxSheetSize, get: rule => rule.gap, set: (rule, value) => { rule.gap = value; } },
-	{ id: 'sheet-rule-clearance', label: 'Slot Clearance', min: 0, max: maxSheetSize, get: rule => rule.clearance, set: (rule, value) => { rule.clearance = value; } },
+	{ id: 'sheet-rule-clearance', label: 'Slot Clearance', min: -maxSheetSize, max: maxSheetSize, get: rule => rule.clearance, set: (rule, value) => { rule.clearance = value; } },
+	{ id: 'sheet-rule-kerf', label: 'Cut Width', min: 0, max: maxSheetSize, get: rule => rule.kerf, set: (rule, value) => { rule.kerf = value; } },
 	{ id: 'sheet-rule-corner-relief-size', label: 'Corner Relief Size', min: minSheetSize, max: maxSheetSize, get: rule => rule.cornerRelief.size, set: (rule, value) => { rule.cornerRelief.size = value; } },
 	{ id: 'sheet-rule-bend-relief-size', label: 'Bend Relief Size', min: minSheetSize, max: maxSheetSize, get: rule => rule.bendRelief.size, set: (rule, value) => { rule.bendRelief.size = value; } },
 ];
@@ -73,6 +79,7 @@ export const sheetRuleFields: readonly { id: string; label: string; min: number;
 /** What is wrong with a number of a rule, if anything. */
 function fieldError({ label, min, max }: typeof sheetRuleFields[number], value: number): string | undefined {
 	if (Number.isFinite(value) && value >= min && value <= max) return undefined;
+	if (min === -maxSheetSize) return `${label} must be a length. It may be less than zero.`;
 	return max < maxSheetSize ? `${label} must be between ${min} and ${max}.` : `${label} must be at least ${min} mm.`;
 }
 
@@ -115,11 +122,11 @@ export function readSheetRule(value: unknown): SheetRule | undefined {
 		if ((shape !== 'none' && shape !== 'round' && shape !== 'square') || typeof size !== 'number') throw invalid();
 		return { shape, size };
 	};
-	// Rules had no clearance before there were tabs and slots.
-	const { thickness, radius, kFactor, gap, clearance = defaultSheetRule().clearance, corner, cornerRelief, bendRelief, material, expressions } = record(value);
-	if (typeof thickness !== 'number' || typeof radius !== 'number' || typeof kFactor !== 'number' || typeof gap !== 'number' || typeof clearance !== 'number'
+	// Rules had no clearance before there were tabs and slots, and no cut width before files took it into account.
+	const { thickness, radius, kFactor, gap, clearance = defaultSheetRule().clearance, kerf = 0, corner, cornerRelief, bendRelief, material, expressions } = record(value);
+	if (typeof thickness !== 'number' || typeof radius !== 'number' || typeof kFactor !== 'number' || typeof gap !== 'number' || typeof clearance !== 'number' || typeof kerf !== 'number'
 		|| (corner !== 'miter' && corner !== 'overlap' && corner !== 'open') || (material !== undefined && !isMaterialId(material))) throw invalid();
-	const rule: SheetRule = { thickness, radius, kFactor, gap, clearance, corner, cornerRelief: relief(cornerRelief), bendRelief: relief(bendRelief) };
+	const rule: SheetRule = { thickness, radius, kFactor, gap, clearance, kerf, corner, cornerRelief: relief(cornerRelief), bendRelief: relief(bendRelief) };
 	if (sheetRuleError(rule)) throw invalid();
 	const read = readExpressions(expressions, sheetRuleFields.map(field => field.id));
 	return { ...rule, ...(material === undefined ? {} : { material }), ...(read ? { expressions: read } : {}) };

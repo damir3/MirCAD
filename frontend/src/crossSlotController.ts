@@ -7,7 +7,7 @@ import type { CrossSlotMade, CrossSlotStep, ModelResult, SlotReliefShape } from 
 import { toggleId } from './patternObjects';
 import type { CrossSlotFeature, Feature } from './project';
 import { RuleField } from './ruleField';
-import { ensureSheetRule, minSheetSize, resolveSheetRule, validFlangeOffset, validSheetSize, withSheetRule } from './sheetRule';
+import { ensureSheetRule, minSheetSize, resolveSheetRule, validClearance, validSheetSize, withSheetRule } from './sheetRule';
 import { isSlanted, reliefNames } from './tabSlotController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -136,7 +136,7 @@ export class CrossSlotController {
 		const { workspace, feature, bodies } = this;
 		if (bodies.length < 2) return bodies.length ? 'Select a sheet that crosses this one.' : prompt;
 		const clearance = this.clearance.following ? null : workspace.fieldNumber(this.clearanceField);
-		if (clearance !== null && !validFlangeOffset(clearance)) return 'Enter a clearance of zero or more.';
+		if (clearance !== null && !validClearance(clearance)) return 'Enter a clearance. It may be less than zero.';
 		const shape = this.relief.value, size = workspace.fieldNumber(this.cutter);
 		// A cutter that does not count now keeps its value, but must not stop the operation.
 		const cutter = shape === 'none' && !validSheetSize(size) ? defaultSlotRelief().cutter : size;

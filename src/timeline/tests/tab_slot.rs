@@ -554,7 +554,12 @@ fn bad_sizes_are_refused() {
         (json!({ "count": 6, "width": 10.0 }), "At most 5 do"),
         (json!({ "offsets": [30.0, 30.0] }), "no room"),
         (json!({ "offsets": [-1.0, 0.0] }), "offsets must be zero"),
-        (json!({ "clearance": -0.1 }), "clearance must be zero"),
+        (json!({ "clearance": -1.0 }), "more than -1.00 mm"),
+        // Tabs must not touch, however tight their slots are.
+        (
+            json!({ "count": 6, "width": 10.0, "clearance": -0.1 }),
+            "At most 5 do",
+        ),
     ] {
         refused(shelf(more), text);
     }
@@ -858,11 +863,60 @@ fn fingers_join_two_sheets_over_all_of_the_edge() {
 }
 
 #[test]
+fn slots_can_be_tighter_than_the_tabs() {
+    let part = build(shelf(
+        json!({ "count": 2, "width": 10.0, "clearance": -0.1 }),
+    ));
+    let made = &part.tab_slots[&20];
+    let [length, width] = made.joints[0].slot;
+    close(length, 9.8);
+    close(width, 1.8);
+    close(volume(&part, 1), 12_000.0 - 2.0 * 9.8 * 1.8 * 2.0);
+    close(volume(&part, 3), 4800.0 + 2.0 * 10.0 * 2.0 * 2.0);
+
+    // A sheet that leans.
+    let slot = |clearance: f64| {
+        let part = build(leaning(45.0, 0.0, json!({ "clearance": clearance })));
+        part.tab_slots[&20].joints[0].slot
+    };
+    for (tight, exact) in slot(-0.1).into_iter().zip(slot(0.0)) {
+        close(tight, exact - 0.2);
+    }
+
+    // One sheet would become one with itself.
+    let mut all = vec![plate(), corner(0.1, 25.0)];
+    all.push(tabs(&[joint(rim())], json!({ "clearance": -0.1 })));
+    refused(all, "become one");
+}
+
+#[test]
+fn tight_slots_stay_open_where_the_wall_ends() {
+    let taken = |length: f64, more: Value| {
+        let mut all = box_corner(length);
+        all.push(tabs(
+            &[joint(lower())],
+            with(more, json!({ "clearance": -0.1 })),
+        ));
+        let part = build(all);
+        let warnings = &part.tab_slots[&20].warnings;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        (length * 120.0 - volume(&part, 1)) / (1.9 * 2.0)
+    };
+    // The notches of a box joint get no thin strip at the side, and none at the ends.
+    close(taken(60.0, fingers("gaps", json!(2))), 2.0 * 11.8);
+    close(taken(60.0, fingers("fingers", json!(3))), 11.8 + 2.0 * 11.9);
+    // Where the wall goes on, the last one is tight at both ends.
+    close(taken(80.0, fingers("fingers", json!(3))), 2.0 * 11.8 + 11.9);
+}
+
+#[test]
 fn fingers_have_room_for_a_cutter_at_the_ends() {
     for (ends, shape, clearance) in [
         ("fingers", "dogbone", 0.1),
         ("fingers", "dogbone", 0.0),
+        ("fingers", "dogbone", -0.1),
         ("fingers", "rounded", 0.1),
+        ("fingers", "rounded", -0.1),
         ("gaps", "dogbone", 0.1),
     ] {
         let mut all = box_corner(60.0);

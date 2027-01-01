@@ -6,6 +6,7 @@ import type { PartOperation } from './protocol';
 import { isFields, onlyFields, type Fields, type References } from './references';
 
 const fromRule = 'The rule\'s when left out or null.';
+const tightSlots = 'Less than zero makes the slots tighter than what goes in, for a laser that burns away more than the sheets need to go together: the bodies then run into each other there, on purpose, and check finds that.';
 const shared = {
 	radius: `The inner radius of the bend. ${fromRule}`,
 	kFactor: `Where in the thickness a bend keeps its length, from 0 (inside) to 1 (outside). ${fromRule}`,
@@ -171,7 +172,7 @@ export const sheetInputs: Record<string, OperationInput> = {
 			width: 'Of a tab along the edge. When left out or null, up to 5 thicknesses. Not for fingers, which get theirs from their number.',
 			offsets: '[start, end]: lengths at the ends of each edge that stay free of tabs; [0, 0] by default. The answer gives the start of each edge.',
 			protrusion: 'How far the tabs come out at the far side of the wall: 0 (default) is flush, less than 0 leaves them inside. The tip of a tab that leans is flush with one of its edges.',
-			clearance: `Between a tab and its slot, on every side, measured along the wall. ${fromRule}`,
+			clearance: `Between a tab and its slot, on every side, measured along the wall. ${tightSlots} ${fromRule}`,
 			tabCorners: 'The two corners at the tip of a tab, to put it in with ease: { "shape": "none" (default), "chamfer" or "fillet", "size": 1 }. size is the distance of the chamfer or the radius of the fillet, up to half of the width and the whole length of the tab.',
 			slotRelief: 'For slots cut with a milling cutter, which leaves corners round: { "shape": "none" (default, for a laser), "dogbone" or "rounded", "cutter": 2 }. cutter is its diameter, no more than the slot is wide. dogbone cuts a circle into each corner. rounded makes the slot longer by half of the cutter at each end, and round there.',
 		},
@@ -203,7 +204,7 @@ export const sheetInputs: Record<string, OperationInput> = {
 		fields: {
 			bodies: 'Ids of two or more sheets. All crossings between them get slots: for a grid give all of its sheets at once.',
 			flip: 'The first sheet, and all that stand like it, is cut from above and those that cross it from below. true swaps them. The answer gives the direction that counts as up.',
-			clearance: `Between a sheet and its slot, on each side. ${fromRule}`,
+			clearance: `Between a sheet and its slot, on each side. ${tightSlots} ${fromRule}`,
 			slotRelief: 'For slots cut with a milling cutter: as for tab_slot.',
 		},
 		needed: [['bodies']],
@@ -273,7 +274,8 @@ export const sheetGuide = {
 	set_sheet_rule: {
 		form: '{ "op": "set_sheet_rule", and some of the fields below }. In place of a number, text is an expression: "wall". A part gets a rule with these defaults along with its first sheet metal operation.',
 		thickness: '2 by default.', radius: 'The inner radius of bends, 2.', kFactor: '0.44. It depends on the material and the tools: ask the user when flat sizes matter.', gap: 'Between walls at a corner, 1.',
-		clearance: 'Between a tab and its slot, on every side, 0.1. It depends on the laser and the sheet: ask the user when the fit matters.',
+		clearance: 'Between a tab and its slot, on every side, 0.1. It may be less than zero, for sheets that hold each other tight. Without kerf it also has to make up for what a laser burns away: half of its cut on each side of the slot, and as much off the tab. With kerf it does not. It depends on the laser and the sheet: ask the user when the fit matters.',
+		kerf: 'How wide the laser cuts, 0 by default. DXF files of flat patterns and nests then have outlines moved by half of it, outwards, and inwards in holes, so that parts come out as drawn. The model, the sizes in the answers and the nests stay as they are. Ask the user: it depends on the laser, and its software may do the same, which would count it twice.',
 		material: 'What the sheets are made of, as in set_material: "brushed-aluminum" by default, null for none. New sheets get it, and those that had the material of the rule change with it. It sets the look and the mass, not the radius or the K factor. set_material still changes a single body.',
 		corner: 'miter (default), overlap or open.', cornerRelief: '{ "shape": "none", "round" or "square", "size": 2 }, where two bends meet; none by default.', bendRelief: 'The same at the ends of a bend.',
 	},

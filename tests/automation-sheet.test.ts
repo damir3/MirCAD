@@ -272,6 +272,11 @@ test('tabs follow the rule and are changed field by field', async () => {
 	assert.equal(looser.sheetRule!.clearance, 0.25);
 	assert.deepEqual(looser.tabSlots![0].edges[0].slot, [10.5, 2.5]);
 	nearAll(await volumes(), locked(2, 10, 0.25));
+	// Tighter than the tabs, for a laser.
+	const tight = await build(context, [{ op: 'set_sheet_rule', clearance: -0.1 }]);
+	assert.deepEqual(tight.tabSlots![0].edges[0].slot, [9.8, 1.8]);
+	nearAll(await volumes(), locked(2, 10, -0.1));
+	await build(context, [{ op: 'set_sheet_rule', clearance: 0.25 }]);
 
 	await build(context, [{ op: 'set_parameter', name: 'tabs', expression: 3 }]);
 	await set({ count: 'tabs', width: 'tabs * 2', clearance: 0 });
@@ -426,7 +431,7 @@ test('what tabs cannot be made of is refused with its reason', async () => {
 	const add = (fields: object) => build(context, [{ op: 'add_feature', kind: 'tab_slot', ...fields }]);
 	for (const [fields, message] of [
 		[{}, /edges/], [{ edges: { body: ids.shelf, near: [50, 30, 42] } }, /face|wall/i], [{ edges, count: 0 }, /count|tabs/i], [{ edges, width: 200 }, /wider/],
-		[{ edges, make: 'all' }, /make|Tab|tab/], [{ edges, clearance: -1 }, /clearance|0/], [{ edges, count: 'many' }, /many/],
+		[{ edges, make: 'all' }, /make|Tab|tab/], [{ edges, clearance: -1 }, /Nothing is left of the slots/], [{ edges, count: 'many' }, /many/],
 	] as const) await refused(context, () => add(fields), 'invalid_operation', message);
 	await refused(context, () => add({ edges, tabs: 2 }), 'invalid_operation', /tabs/);
 });
@@ -503,16 +508,23 @@ test('the example wine rack holds together at other sizes', async () => {
 	const context = setup();
 	await context.run('openFile', { name: 'plywood-wine-rack.mircad', data: readFileSync('tests/assets/plywood-wine-rack.mircad').toString('base64'), use: 'document' });
 	interface Part { timeline: { problem?: string; outdated?: true }[]; bodies: { id: number }[]; tabSlots: Slotted[]; crossSlots: Crossed[] }
-	const fits = async () => {
+	const fits = async (tight: boolean) => {
 		const { part } = await context.run('document', {}) as { part: Part };
 		assert.deepEqual(part.timeline.filter(({ problem }) => problem), []);
 		const [box, grid] = part.tabSlots, [{ crossings }] = part.crossSlots;
 		assert.deepEqual([box.edges.length, grid.edges.length, crossings.length], [4, 28, 17]);
 		assert.ok(grid.edges.every(({ angle }) => angle === 45) && crossings.every(({ angle }) => angle === 90));
-		const { clear } = await context.run('check', { kind: 'interference', bodies: part.bodies.map(({ id }) => id) }) as { clear: boolean };
-		assert.ok(clear);
+		const { clear, interferences } = await context.run('check', { kind: 'interference', bodies: part.bodies.map(({ id }) => id) }) as { clear: boolean; interferences?: object[] };
+		// Tight slots hold the sheets at every joint, and nothing else is in the way.
+		if (tight) assert.equal(interferences?.length, 4 + 28 + 17);
+		else assert.ok(clear);
 	};
-	await fits();
+	// Its slots are as wide as the sheets, and the files for the laser make up for the cut.
+	await fits(false);
+	await build(context, [{ op: 'set_sheet_rule', clearance: 0.1 }]);
+	await fits(false);
 	await build(context, Object.entries({ pitch: 110, depth: 300, sheet: 3 }).map(([name, expression]) => ({ op: 'set_parameter', name, expression })));
-	await fits();
+	await fits(false);
+	await build(context, [{ op: 'set_sheet_rule', clearance: -0.1 }]);
+	await fits(true);
 });

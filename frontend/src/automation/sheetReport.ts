@@ -14,11 +14,11 @@ const round = (value: number) => Math.round(value * 1e4) / 1e4 || 0;
 
 /** The numbers of a rule by the names an agent has for them. */
 const ruleNumbers: Readonly<Record<string, string>> = {
-	thickness: 'sheet-rule-thickness', radius: 'sheet-rule-radius', kFactor: 'sheet-rule-k-factor', gap: 'sheet-rule-gap', clearance: 'sheet-rule-clearance',
+	thickness: 'sheet-rule-thickness', radius: 'sheet-rule-radius', kFactor: 'sheet-rule-k-factor', gap: 'sheet-rule-gap', clearance: 'sheet-rule-clearance', kerf: 'sheet-rule-kerf',
 	'cornerRelief.size': 'sheet-rule-corner-relief-size', 'bendRelief.size': 'sheet-rule-bend-relief-size',
 };
 const reliefs = ['cornerRelief', 'bendRelief'] as const;
-export const sheetRuleKeys = ['thickness', 'radius', 'kFactor', 'gap', 'clearance', 'corner', ...reliefs, 'material'] as const;
+export const sheetRuleKeys = ['thickness', 'radius', 'kFactor', 'gap', 'clearance', 'kerf', 'corner', ...reliefs, 'material'] as const;
 const corners = ['miter', 'overlap', 'open'] as const;
 const shapes = ['none', 'round', 'square'] as const;
 
