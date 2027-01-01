@@ -1,7 +1,7 @@
 import type { BuildStage } from './buildProgress';
 import { withoutFlatPatterns } from './project';
 import { surfaceUsesBodies } from './surfaceCurves';
-import { bodySeams, pointSource, sheetPieces } from './modelQueries';
+import { bodySeams, pointSource, readTabSlots, sheetPieces, tabSlotMade } from './modelQueries';
 import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelProtocol';
 import { exportBodies } from './modelExport';
 import { export3mf, exportStl } from './printExport';
@@ -13,7 +13,7 @@ import { appendStep, buildSize, ModelReplay, rebuildPart, replaySteps, type Buil
 import { readDisplayMesh, readMesh } from './readMesh';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, FlangeFrame, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, FlangeFrame, TabSlotMade, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof loadKernel> | undefined;
@@ -159,7 +159,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 						return null;
 					}
 				});
-				send({ type: 'part-built', request, bodies, records, blockedFillets: Array.from(part.blocked_fillets()), lostEdges: readLostEdges(part), ...(failure ? { failure } : {}) }, transfer);
+				send({ type: 'part-built', request, bodies, records, blockedFillets: Array.from(part.blocked_fillets()), lostEdges: readLostEdges(part), tabSlots: part.has_part() ? readTabSlots(part, data.steps) : [], ...(failure ? { failure } : {}) }, transfer);
 			}, reporter('operations', buildSize(steps)));
 		} catch (error) {
 			send({ type: 'build-part-error', request, message: error instanceof Error ? error.message : String(error) });
@@ -294,7 +294,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source' || data.type === 'sheet-pieces' || data.type === 'step-seams') {
+	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source' || data.type === 'sheet-pieces' || data.type === 'tab-slot-made' || data.type === 'step-seams') {
 		const requested = generation;
 		try {
 			await (initialization ??= loadKernel());
@@ -313,6 +313,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				} else if (data.type === 'step-seams') {
 					if (failure) throw new Error(failure);
 					send({ type: 'seams', request: data.request, report: bodySeams(part, data.bodies) });
+				} else if (data.type === 'tab-slot-made') {
+					if (failure) throw new Error(failure);
+					send({ type: 'tab-slot-made', request: data.request, made: tabSlotMade(part, data.step) });
 				} else if (data.type === 'sheet-pieces') {
 					if (failure) throw new Error(failure);
 					const transfer: Transferable[] = [];
@@ -345,13 +348,14 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const type = data.type === 'projection' ? 'projection-error'
 				: data.type === 'point-source' ? 'point-source-error'
 					: data.type === 'sheet-pieces' ? 'sheet-pieces-error'
-						: data.type === 'step-seams' ? 'analysis-error' : 'body-ids-error';
+						: data.type === 'tab-slot-made' ? 'tab-slot-made-error'
+							: data.type === 'step-seams' ? 'analysis-error' : 'body-ids-error';
 			send({ type, request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'tab-slot-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= loadKernel());
@@ -425,6 +429,20 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 						const bodies = [...new Set(step.edges.map(({ body }) => body))].map(id => readEdgeToolBody(preview, id, step.id, transfer));
 						const frame = JSON.parse(preview.flange_frame()) as FlangeFrame | null;
 						send({ type: 'flange-preview', request, bodies, frame: frame ?? undefined }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
+				if (data.type === 'tab-slot-preview') {
+					const { step } = data;
+					const preview = part.preview_sheets(JSON.stringify(step));
+					try {
+						const made = JSON.parse(preview.tab_slot(step.id)) as TabSlotMade | null;
+						if (!made) throw new Error('The edges or their walls were not found.');
+						const transfer: Transferable[] = [];
+						const bodies = Array.from(preview.body_ids(), id => readEdgeToolBody(preview, Number(id), step.id, transfer));
+						send({ type: 'tab-slot-preview', request, bodies, made }, transfer);
 					} finally {
 						preview.free();
 					}
@@ -538,7 +556,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
-			else if (data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'tab-slot-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'cell-grid-preview') send({ type: 'cell-grid-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'emboss-preview') send({ type: 'emboss-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });
@@ -884,7 +902,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'flange' || changed?.kind === 'bend' || changed?.kind === 'unfold' || changed?.kind === 'refold' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid'
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'flange' || changed?.kind === 'tab_slot' || changed?.kind === 'bend' || changed?.kind === 'unfold' || changed?.kind === 'refold' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid'
 				|| (changed !== undefined && isSheetKind(changed.kind));
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'step_import' && changed.records.length > 1)
@@ -923,7 +941,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 				return { ...draft, projection: cached.get(key) ?? null };
 			});
-			send({ type: 'mesh', revision: data.revision, bodies, placements, blockedFillets, lostEdges, failure }, transfer);
+			send({ type: 'mesh', revision: data.revision, bodies, placements, blockedFillets, lostEdges, tabSlots: readTabSlots(part, data.steps), failure }, transfer);
 			if (!failure && !blockedFillets.length) current = { revision: data.revision, part, steps, bodies: [...summaries.values()] };
 		} finally {
 			if (current?.part !== part) part.free();

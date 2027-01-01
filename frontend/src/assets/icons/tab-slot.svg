@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M1.5 16.2L9 12L22.5 16.9L15 21.1Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M1.5 16.2L15 21.1V23L1.5 18.1Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M15 21.1L22.5 16.9V18.8L15 23Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M1.5 16.2L9 12L22.5 16.9V18.8L15 23L1.5 18.1ZM1.5 16.2L15 21.1L22.5 16.9M15 21.1V23" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M6.3 15.6L7.9 14.7L10.9 15.8L9.3 16.7ZM13.1 18.1L14.7 17.2L17.7 18.3L16.1 19.2Z" fill="var(--cad-icon-stroke, #2f4054)"/>
+  <path d="M5 1.9L6.6 1L19.9 5.8L18.3 6.7Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M5 1.9L18.3 6.7V13.5L16.1 12.7V15.6L13.1 14.5V11.6L9.3 10.3V13.2L6.3 12.1V9.2L5 8.7Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <path d="M18.3 6.7L19.9 5.8V12.6L18.3 13.5Z" fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
+  <path d="M5 1.9L6.6 1L19.9 5.8V12.6L18.3 13.5L16.1 12.7V15.6L13.1 14.5V11.6L9.3 10.3V13.2L6.3 12.1V9.2L5 8.7ZM5 1.9L18.3 6.7L19.9 5.8M18.3 6.7V13.5" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

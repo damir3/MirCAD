@@ -9,7 +9,7 @@ import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, flangeStep, flatPatternStep, hemStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, refoldStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep, unfoldStep } from './modelInputs';
+import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, flangeStep, flatPatternStep, hemStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, refoldStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, tabSlotStep, sketchProjectionSteps, trimStep, unfoldStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { primitiveStepShape, type GearShape } from './primitives';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, followsPath, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis, takesSplines } from './project';
@@ -618,8 +618,8 @@ export async function prepareModelSteps(
 			if (!context.isCurrent()) return;
 			continue;
 		}
-		if (feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'flat_pattern') {
-			steps.push(feature.kind === 'flange' ? flangeStep(feature) : feature.kind === 'hem' ? hemStep(feature) : flatPatternStep(feature));
+		if (feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'tab_slot' || feature.kind === 'flat_pattern') {
+			steps.push(feature.kind === 'flange' ? flangeStep(feature) : feature.kind === 'hem' ? hemStep(feature) : feature.kind === 'tab_slot' ? tabSlotStep(feature) : flatPatternStep(feature));
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
 			continue;

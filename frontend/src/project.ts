@@ -17,12 +17,12 @@ import { readItemGroups, type ItemGroup } from './itemGroups';
 import { maxNestParts, nestTurns, type NestSheet, type NestTurns } from './nesting';
 import type { Toolset } from './mircadDocument';
 import { copySources } from './bodySources';
-import { defaultSheetRule, followsSheetRule, isSheetMetalFeature, readFromRule, readReliefFromRule, readSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validSheetSize, type FromRule, type Relief, type SheetCorner, type SheetRule } from './sheetRule';
+import { defaultSheetRule, followsSheetRule, isSheetMetalFeature, readFromRule, readReliefFromRule, readSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, type FromRule, type Relief, type SheetCorner, type SheetRule } from './sheetRule';
 import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type GlobalAxis, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
-import { defaultHemAngle, isFlangePosition, isHemType, isTopologySignature, readEdgeMiddle, readFacePlace, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type BendStep, type ContourFlangeStep, type CurveStep, type FlangeStep, type FlatPatternStep, type HemType, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist, type RefoldStep, type UnfoldStep } from './modelProtocol';
+import { defaultHemAngle, isFlangePosition, isHemType, isTabSlotMake, isTopologySignature, readEdgeMiddle, readFacePlace, sameRemovePick, validExtrudeDistances, validTabCount, type ExtrusionExtents, type BendStep, type ContourFlangeStep, type CurveStep, type FlangeStep, type TabJoint, type TabSlotStep, type FlatPatternStep, type HemType, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist, type RefoldStep, type UnfoldStep } from './modelProtocol';
 import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
@@ -216,6 +216,24 @@ export interface HemFeature extends Pick<FlangeStep, 'id' | 'edges' | 'length' |
 	suppressed?: boolean;
 	radius: FromRule;
 	gap: FromRule;
+}
+
+/** Tabs on edges of sheets and slots for them in the walls they go through, which are found once and then kept. */
+export interface TabSlotFeature extends Omit<TabSlotStep, 'joints' | 'clearance'> {
+	name?: string;
+	suppressed?: boolean;
+	joints: TabJoint[];
+	clearance: FromRule;
+}
+
+/** A Tab & Slot before its walls are known. */
+export interface TabSlotDraft extends Omit<TabSlotFeature, 'joints'> {
+	joints: TabSlotStep['joints'];
+}
+
+/** The bodies that a Tab & Slot changes. It needs those of both its edges and its walls. */
+export function tabSlotBodies({ joints, make }: Pick<TabSlotFeature, 'joints' | 'make'>): number[] {
+	return [...new Set(joints.flatMap(({ edge, wall }) => [...make === 'slots' ? [] : [edge.body], ...make === 'tabs' ? [] : [wall.body]]))];
 }
 
 /** A sheet bent along a sketch line on it. */
@@ -631,7 +649,7 @@ export type StepImportFeature = StepImportStep & { name?: string; suppressed?: b
 export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
-export type Feature = (ProfileFeature | CurveFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FlangeFeature | HemFeature | BendFeature | FlatPatternFeature | UnfoldFeature | RefoldFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | CurveFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FlangeFeature | HemFeature | TabSlotFeature | BendFeature | FlatPatternFeature | UnfoldFeature | RefoldFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | CurveFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature | BendFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid' || feature.kind === 'emboss'
@@ -787,6 +805,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 					: selection.features.some(id => removedFeatures.has(id));
 			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 				? feature.edges.some(edge => missing(edge.body))
+				: feature.kind === 'tab_slot' ? feature.joints.some(({ edge, wall }) => missing(edge.body) || missing(wall.body))
 				: feature.kind === 'flat_pattern' ? missing(feature.face.body)
 				: feature.kind === 'unfold' ? [feature.face, ...feature.bends ?? []].some(pick => missing(pick.body))
 				: feature.kind === 'refold' ? removedFeatures.has(feature.unfold) || missing(feature.body)
@@ -918,6 +937,7 @@ export class FeatureChain {
 			case 'flange':
 			case 'hem':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
+			case 'tab_slot': return feature.joints.flatMap(({ edge, wall }) => [edge.body, wall.body]);
 			case 'flat_pattern': return [feature.face.body];
 			case 'unfold': return [feature.face.body];
 			case 'refold':
@@ -991,6 +1011,7 @@ export class FeatureChain {
 			case 'align': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
 			case 'split_body': outputs = feature.bodies; break;
+			case 'tab_slot': outputs = tabSlotBodies(feature); break;
 			case 'mirror':
 			case 'rectangular_pattern':
 			case 'circular_pattern':
@@ -1030,6 +1051,10 @@ export class FeatureChain {
 		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem') {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
+		}
+		if (feature.kind === 'tab_slot') {
+			const missing = this.inputBodies(feature).find(body => !this.bodies.has(body));
+			return missing === undefined ? undefined : `Target ${defaultBodyName(missing)} is unavailable.`;
 		}
 		if (feature.kind === 'bend' || feature.kind === 'refold') return this.bodies.has(feature.body) ? undefined : `Target ${defaultBodyName(feature.body)} is unavailable.`;
 		if (feature.kind === 'flat_pattern' || feature.kind === 'unfold') {
@@ -1239,6 +1264,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
+	if (feature.kind === 'tab_slot') return feature.joints.flatMap(({ edge, wall }) => [...edgeSupports(edge.edge), wall.face]);
 	if (feature.kind === 'flat_pattern') return [feature.face.face];
 	if (feature.kind === 'unfold') return [feature.face, ...feature.bends ?? []].map(pick => pick.face);
 	if (feature.kind === 'refold') return [{ feature: feature.unfold, role: '' }];
@@ -2119,6 +2145,22 @@ export function readProjectData(value: unknown): ProjectFile {
 			if (sheet === undefined || feature.body !== sheet) throw new Error('A Refold needs an earlier Unfold.');
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), unfold, body: sheet, suppressed };
+		}
+		if (kind === 'tab_slot') {
+			const { joints: refs, make, count, width, offsets, protrusion } = feature;
+			if (!Array.isArray(refs) || !refs.length) throw new Error('Select at least one edge for tabs.');
+			const joints = refs.map((value): TabJoint => {
+				const ref = object(value), edge = object(ref.edge), wall = object(ref.wall);
+				return { edge: { body: body(edge.body), edge: readEdge(edge.edge) }, wall: { body: body(wall.body), face: readFace(wall.face) } };
+			});
+			if (joints.some((joint, i) => joints.slice(0, i).some(other => sameEdgePick(other.edge, joint.edge)))) throw new Error('Duplicate edge for tabs.');
+			if (!isTabSlotMake(make) || (count !== null && !validTabCount(count)) || (width !== null && !validSheetSize(width))
+				|| !Array.isArray(offsets) || offsets.length !== 2 || !offsets.every(validFlangeOffset) || !validProtrusion(protrusion)) throw new Error('Invalid Tab & Slot parameters.');
+			priorFeatures.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}), joints, make, count, width, offsets: [offsets[0], offsets[1]],
+				protrusion, clearance: readFromRule(feature.clearance, 0), suppressed,
+			};
 		}
 		if (kind === 'fillet' || kind === 'chamfer' || kind === 'flange' || kind === 'hem') {
 			const refs = feature.edges ?? [{ body: feature.target, edge: feature.edge }];

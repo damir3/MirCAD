@@ -3,7 +3,7 @@ import { holeLocalPoint } from '../holeParameters';
 import { faceIndices } from '../modelInputs';
 import { readFacePlace, sketchCurves, type DisplayBody, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FaceProjection, type Point3, type PatternAxis, type CircularAxis, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
 import type { PlacedSketch } from '../partBuildService';
-import { regionReference, type Feature, type MirrorFeature, type CurveRef, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
+import { regionReference, tabSlotBodies, type Feature, type MirrorFeature, type CurveRef, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
 import { outwardFlip } from '../surfaceCurves';
 import type { Coordinates } from '../sketchProtocol';
 import type { PartGeometry } from './documentReport';
@@ -68,6 +68,7 @@ function resultBody(feature: Feature | undefined): number | undefined {
 	if ('features' in feature && feature.features.length) return feature.features[0];
 	if (feature.kind === 'bend' || feature.kind === 'refold') return feature.body;
 	if (feature.kind === 'unfold') return feature.face.body;
+	if (feature.kind === 'tab_slot') return tabSlotBodies(feature)[0];
 }
 
 function describe(entry: Fields): string {

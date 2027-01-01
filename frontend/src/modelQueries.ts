@@ -2,7 +2,7 @@ import type { Model } from '../../web/pkg/mircad_kernel.js';
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { faceIndices } from './modelInputs';
-import { sameEdge, type BodySummary, type FillCell, type PointSource, type PointSourceResult, type SeamReport, type SheetPiece, type SheetPieceStep, type TrimPiece } from './modelProtocol';
+import { sameEdge, type BodySummary, type FillCell, type ModelStep, type PointSource, type PointSourceResult, type SeamReport, type SheetPiece, type SheetPieceStep, type TabSlotMade, type TabSlotStep, type TrimPiece } from './modelProtocol';
 import { edgePathCurve } from './pathCurve';
 import { readMesh } from './readMesh';
 import { snapFrame } from './snapFrames';
@@ -73,4 +73,24 @@ export function sheetPieces(part: Model, step: SheetPieceStep, transfer: Transfe
 	} finally {
 		preview.free();
 	}
+}
+
+/** What a Tab & Slot would make: the walls it finds, its sizes and its warnings. */
+export function tabSlotMade(part: Model, step: TabSlotStep): TabSlotMade {
+	const preview = part.preview_sheets(JSON.stringify(step));
+	try {
+		const made = JSON.parse(preview.tab_slot(step.id)) as TabSlotMade | null;
+		if (made?.joints.length !== step.joints.length) throw new Error('The edges or their walls were not found.');
+		return made;
+	} finally {
+		preview.free();
+	}
+}
+
+/** What each Tab & Slot of a model made, by id. */
+export function readTabSlots(part: Model, steps: readonly ModelStep[]): [number, TabSlotMade][] {
+	return steps.flatMap(({ kind, id }): [number, TabSlotMade][] => {
+		const made = kind === 'tab_slot' ? JSON.parse(part.tab_slot(id)) as TabSlotMade | null : null;
+		return made ? [[id, made]] : [];
+	});
 }

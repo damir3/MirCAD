@@ -1242,6 +1242,58 @@ export interface FlangeStep {
 	hem?: HemType;
 }
 
+/** Which of the two sheets a Tab & Slot changes. */
+export type TabSlotMake = 'both' | 'tabs' | 'slots';
+export const isTabSlotMake = (value: unknown): value is TabSlotMake => value === 'both' || value === 'tabs' || value === 'slots';
+
+/** A straight edge of a sheet, and the face of the wall its tabs go through. */
+export interface TabJoint {
+	edge: EdgePick;
+	wall: FacePick;
+}
+
+/** Tabs on edges of sheets, and slots for them in the walls that the edges face. The bodies keep their ids. */
+export interface TabSlotStep {
+	kind: 'tab_slot';
+	id: number;
+	/** Without a wall, the nearest one that the edge faces is taken. */
+	joints: { edge: EdgePick; wall: FacePick | null }[];
+	make: TabSlotMake;
+	/** On each edge, or `null` for as many as suit its length. */
+	count: number | null;
+	/** Of a tab, or `null` for what suits the thickness and the length of the edge. */
+	width: number | null;
+	/** How far the tabs stay from the ends of each edge. */
+	offsets: [number, number];
+	/** How far the tabs come out of the wall. Less than zero leaves them within it. */
+	protrusion: number;
+	/** Between a tab and its slot, on each side. */
+	clearance: number;
+}
+
+export const maxTabs = 200;
+export const validTabCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= maxTabs;
+
+/** What a Tab & Slot made, as its panel tells. */
+export interface TabSlotMade {
+	joints: {
+		/** Which of the joints of the step it is. */
+		joint: number;
+		wall: FacePick;
+		/** The end of the edge that the first offset is from. */
+		start: Point3;
+		count: number;
+		width: number;
+		/** How far the tabs come out of the edge. */
+		length: number;
+		/** Along the edge and across it. */
+		slot: [number, number];
+		/** From the edge to the wall. */
+		gap: number;
+	}[];
+	warnings: string[];
+}
+
 export const minFlangeAngle = 5;
 export const maxFlangeAngle = 180;
 /** How far round a rolled hem goes, in degrees. */
@@ -1705,6 +1757,7 @@ export type ModelStep =
 	| SurfaceStep
 	| ContourFlangeStep
 	| FlangeStep
+	| TabSlotStep
 	| BendStep
 	| FlatPatternStep
 	| UnfoldStep
@@ -2157,6 +2210,8 @@ export type ModelRequest =
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	/** The step has nothing chosen yet. */
 	| { type: 'sheet-pieces'; request: number; step: SheetPieceStep; steps: ModelStep[] }
+	/** What a Tab & Slot after these steps would make, such as to find its walls. */
+	| { type: 'tab-slot-made'; request: number; step: TabSlotStep; steps: ModelStep[] }
 	/** As `seams`, of the model that the steps make. */
 	| { type: 'step-seams'; request: number; bodies: number[]; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: ProjectionSupport; steps: ModelStep[] }
@@ -2167,6 +2222,7 @@ export type ModelRequest =
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'sheet-preview'; request: number; steps: ModelStep[]; step: SheetStep }
 	| { type: 'flange-preview'; request: number; steps: ModelStep[]; step: FlangeStep }
+	| { type: 'tab-slot-preview'; request: number; steps: ModelStep[]; step: TabSlotStep }
 	| { type: 'bend-preview'; request: number; steps: ModelStep[]; step: BendStep }
 	| { type: 'flat-pattern-preview'; request: number; steps: ModelStep[]; step: FlatPatternStep }
 	| { type: 'unfold-preview'; request: number; steps: ModelStep[]; step: UnfoldStep | RefoldStep }
@@ -2222,7 +2278,7 @@ export type ModelResult =
 	| { type: 'body-records-error'; request: number; message: string }
 	/** As `build-progress`, for a part built apart from the active one. */
 	| { type: 'part-progress'; request: number; stage: BuildStage; done: number; total: number }
-	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
+	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; tabSlots: [number, TabSlotMade][]; failure?: string }
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
 	| { type: 'interference-error'; request: number; message: string }
@@ -2233,6 +2289,8 @@ export type ModelResult =
 	| { type: 'point-source-error'; request: number; message: string }
 	| { type: 'sheet-pieces'; request: number; pieces: SheetPiece[] }
 	| { type: 'sheet-pieces-error'; request: number; message: string }
+	| { type: 'tab-slot-made'; request: number; made: TabSlotMade }
+	| { type: 'tab-slot-made-error'; request: number; message: string }
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'body-ids'; request: number; bodies: number[] }
@@ -2243,6 +2301,7 @@ export type ModelResult =
 	/** The pieces are those of a Trim and the cells those of a Boundary Fill, one for each body. */
 	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; cells?: FillCell[]; failure?: string }
 	| { type: 'flange-preview'; request: number; bodies?: EdgeToolPreviewBody[]; frame?: FlangeFrame; failure?: string }
+	| { type: 'tab-slot-preview'; request: number; bodies?: EdgeToolPreviewBody[]; made?: TabSlotMade; failure?: string }
 	| { type: 'bend-preview'; request: number; body?: EdgeToolPreviewBody; frame?: FlangeFrame; failure?: string }
 	/** `faces` are those of the sheet that a failure is about. */
 	| { type: 'flat-pattern-preview'; request: number; mesh?: ModelMesh; flat?: FlatPattern; failure?: string; faces?: number[] }
@@ -2272,7 +2331,7 @@ export type ModelResult =
 	| { type: 'surface-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
-	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
+	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; /** What each Tab & Slot made, by id. */ tabSlots: [number, TabSlotMade][]; failure?: string }
 	/** How far a rebuild has come: with its operations, each body of an import as one, and then with the meshes. */
 	| { type: 'build-progress'; revision: number; stage: BuildStage; done: number; total: number }
 	| ({ type: 'exported'; revision: number; format: ExportFormat } & ExportedModel)

@@ -11,7 +11,7 @@ import type { SheetRule } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'baseFlange' | 'contourFlange' | 'flange' | 'hem' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'baseFlange' | 'contourFlange' | 'flange' | 'hem' | 'tabSlot' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -55,6 +55,9 @@ function toolDetail(tool: SplitBodyFeatureTool, { bodyName, constructionName }: 
 
 /** What to say of an operation built without some of its edges, which were not found. */
 export function lostEdgesMessage(feature: Feature, { missing, total }: LostEdges): string {
+	if (feature.kind === 'tab_slot') {
+		return `${missing} of ${total} ${total === 1 ? 'edge' : 'edges'} ${missing === 1 ? 'was' : 'were'} left out: the edge or its wall was not found. Edit the operation to select ${missing === 1 ? 'it' : 'them'} again.`;
+	}
 	const tool = feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem' ? feature.kind : 'fillet';
 	const edges = `${missing} of ${total} ${total === 1 ? 'edge' : 'edges'}`;
 	return `${edges} ${missing === 1 ? 'was' : 'were'} not found and left out. Edit the ${tool} to select ${missing === 1 ? 'it' : 'them'} again.`;
@@ -185,6 +188,10 @@ export function describeFeature(
 	} else if (feature.kind === 'hem') {
 		icon = 'hem';
 		detail = `${feature.type[0].toUpperCase()}${feature.type.slice(1)} · ${feature.type === 'rolled' ? `${context.number.format(feature.angle)}°` : `${context.number.format(feature.length)} mm`}`;
+	} else if (feature.kind === 'tab_slot') {
+		icon = 'tabSlot';
+		const made = { both: '', tabs: 'Tabs', slots: 'Slots' }[feature.make];
+		detail = [made, feature.joints.length === 1 ? '1 edge' : `${feature.joints.length} edges`].filter(Boolean).join(' · ');
 	} else if (feature.kind === 'bend') {
 		icon = 'bend';
 		detail = `${context.number.format(feature.angle)}°`;

@@ -33,6 +33,7 @@ UPDATE_EXAMPLE_SIZES=1 npm test
 | --- | --- |
 | `sheet-metal-box` | An enclosure with flanges, hems and cuts across the bends, driven by parameters. |
 | `sheet-metal-holder` | A tool holder from a contour flange, with a bend, a hem and a pattern of holes. |
+| `sheet-metal-shelf` | A wall box with a shelf and a divider that lock in it with tabs and slots, laid flat and nested. |
 
 ## Surfaces and solids
 

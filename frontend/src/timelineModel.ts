@@ -1,7 +1,7 @@
 import { constructionReferences, type ConstructionItem } from './construction';
 import { bodyOwner, edgeFeatures, type BodyPick, type BodySummary, type ModelStep } from './modelProtocol';
 import { referenceDependencies } from './sketchReferences';
-import { featurePointInputs, featureSketchIds, hasSketchInputs, isSheetFeature, sheetResults, type Feature, type Project, type SketchFeature } from './project';
+import { featurePointInputs, featureSketchIds, hasSketchInputs, isSheetFeature, sheetResults, tabSlotBodies, type Feature, type Project, type SketchFeature } from './project';
 
 export type TimelineEntryKind = 'feature' | 'sketch' | 'construction';
 
@@ -324,6 +324,7 @@ export function resolveFeatureHoverGeometry(
 	const tracked = new Set<number>(
 		feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 			? feature.edges.map(edge => edge.body)
+			: feature.kind === 'tab_slot' ? tabSlotBodies(feature)
 			: feature.kind === 'flat_pattern' ? [feature.id]
 			: feature.kind === 'unfold' ? [feature.face.body]
 			: feature.kind === 'bend' || feature.kind === 'refold' ? [feature.body]

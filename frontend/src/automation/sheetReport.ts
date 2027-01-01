@@ -1,5 +1,5 @@
 import { bendRows, flatSize } from '../bendTable';
-import type { FlatPattern } from '../modelProtocol';
+import type { FlatPattern, TabSlotMade } from '../modelProtocol';
 import { nestOutdated } from '../nestSketch';
 import type { DocumentMaterial } from '../materials';
 import { nestTurns, type NestLayout } from '../nesting';
@@ -14,11 +14,11 @@ const round = (value: number) => Math.round(value * 1e4) / 1e4 || 0;
 
 /** The numbers of a rule by the names an agent has for them. */
 const ruleNumbers: Readonly<Record<string, string>> = {
-	thickness: 'sheet-rule-thickness', radius: 'sheet-rule-radius', kFactor: 'sheet-rule-k-factor', gap: 'sheet-rule-gap',
+	thickness: 'sheet-rule-thickness', radius: 'sheet-rule-radius', kFactor: 'sheet-rule-k-factor', gap: 'sheet-rule-gap', clearance: 'sheet-rule-clearance',
 	'cornerRelief.size': 'sheet-rule-corner-relief-size', 'bendRelief.size': 'sheet-rule-bend-relief-size',
 };
 const reliefs = ['cornerRelief', 'bendRelief'] as const;
-export const sheetRuleKeys = ['thickness', 'radius', 'kFactor', 'gap', 'corner', ...reliefs, 'material'] as const;
+export const sheetRuleKeys = ['thickness', 'radius', 'kFactor', 'gap', 'clearance', 'corner', ...reliefs, 'material'] as const;
 const corners = ['miter', 'overlap', 'open'] as const;
 const shapes = ['none', 'round', 'square'] as const;
 
@@ -76,6 +76,16 @@ export function flatPatternReport(id: number, name: string, flat: FlatPattern, m
 			{ number, direction: direction.toLowerCase(), angle: round(angle), radius: round(radius), length: round(length), allowance: round(allowance) })),
 		...(materials?.[id] ? { material: materials[id].name } : {}),
 		...(flat.warnings.length ? { warnings: flat.warnings } : {}),
+	};
+}
+
+/** What a Tab & Slot made, as an agent reads it: a row for each of its edges. */
+export function tabSlotReport(id: number, name: string, { joints, warnings }: TabSlotMade): Fields {
+	return {
+		id, name,
+		edges: joints.map(({ wall, start, count, width, length, slot, gap }) => (
+			{ start: start.map(round), wall: wall.body, count, width: round(width), length: round(length), slot: slot.map(round), gap: round(gap) })),
+		...(warnings.length ? { warnings } : {}),
 	};
 }
 

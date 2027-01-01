@@ -2,9 +2,9 @@ import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference, SplineGeometry } from './construction';
 import { expandSketchTangentChain, maxFlangeAngle, samePlace, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FlangeStep, FlatPatternStep, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RefoldStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate, UnfoldStep } from './modelProtocol';
+import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FlangeStep, TabSlotStep, FlatPatternStep, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RefoldStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate, UnfoldStep } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs, pathSplines } from './project';
-import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, FlangeFeature, FlatPatternFeature, HemFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RefoldFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature, UnfoldFeature } from './project';
+import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, FlangeFeature, TabSlotFeature, FlatPatternFeature, HemFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RefoldFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature, UnfoldFeature } from './project';
 import type { Relief } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
 
@@ -322,6 +322,12 @@ export function hemStep({ id, edges, type, length, angle, radius, position, flip
 		kind: 'flange', id, edges, length, measure: 'wall', angle: type === 'rolled' ? angle : maxFlangeAngle, radius, position, flip, offsets, gap,
 		corner: 'miter', cornerRelief: none, bendRelief: none, hem: type,
 	};
+}
+
+/** A Tab & Slot as the kernel builds it: `withSheetRule` has filled in the clearance of the part's rule. */
+export function tabSlotStep({ kind, id, joints, make, count, width, offsets, protrusion, clearance }: TabSlotFeature): TabSlotStep {
+	if (clearance === null) throw new Error('A Tab & Slot without its sheet metal rule.');
+	return { kind, id, joints, make, count, width, offsets, protrusion, clearance };
 }
 
 /** An Unfold as the kernel builds it: `withSheetRule` has filled in the K factor of the part's rule. */

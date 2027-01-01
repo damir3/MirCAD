@@ -179,7 +179,7 @@ test('a part build tells its percent, which only rises, by its key', async () =>
 				return { bodies: [], records: [] };
 			},
 			pointSource: async () => assert.fail(), projectFace: async () => assert.fail(),
-			sheetPieces: async () => assert.fail(), stepSeams: async () => assert.fail(),
+			sheetPieces: async () => assert.fail(), tabSlotMade: async () => assert.fail(), stepSeams: async () => assert.fail(),
 			// Asked about the box while the steps are prepared: one operation of two.
 			bodyIds: async (_steps, _validate, progress) => {
 				progress?.(1);

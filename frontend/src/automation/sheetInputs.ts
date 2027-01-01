@@ -1,4 +1,5 @@
-import { defaultHemAngle } from '../modelProtocol';
+import { defaultHemAngle, maxTabs, sameEdgePick, type EdgePick } from '../modelProtocol';
+import type { TabSlotDraft } from '../project';
 import { defaultSheetRule, type Relief } from '../sheetRule';
 import { pick, without, type OperationInput } from './operationInput';
 import type { PartOperation } from './protocol';
@@ -147,6 +148,38 @@ export const sheetInputs: Record<string, OperationInput> = {
 			return change;
 		},
 	},
+	tab_slot: {
+		summary: 'Sheet metal: tabs on straight edges of a sheet, and slots for them in the walls that the edges face, so that sheets find their place and lock before they are welded or folded. The sheets are bodies of this part, or walls of one body, such as those at the corner of a box.',
+		fields: {
+			edges: `Edges where a large flat face of the sheet meets the narrow side that faces the wall: ${pick}. One edge for each side of the sheet, as both edges of a narrow side stand for the same tabs.`,
+			wall: 'The flat face that the tabs go through, one for all of the edges: a ref of find_geometry or a filter. The nearest face that an edge faces when left out or null.',
+			make: 'both (default), tabs for the tabs alone, or slots for the slots alone.',
+			count: `How many tabs on each edge, up to ${maxTabs}. When left out or null, one for about every 15 thicknesses.`,
+			width: 'Of a tab along the edge. When left out or null, up to 5 thicknesses.',
+			offsets: '[start, end]: lengths at the ends of each edge that stay free of tabs; [0, 0] by default. The answer gives the start of each edge.',
+			protrusion: 'How far the tabs come out at the far side of the wall: 0 (default) is flush, less than 0 leaves them inside.',
+			clearance: `Between a tab and its slot, on every side. ${fromRule}`,
+		},
+		needed: [['edges']],
+		notes: 'The sheet has to stand square to the wall, touch it or stay a little off it, and not run into it. Make bends first: an edge with tabs is no longer one edge for a flange. Walls of one body need a clearance. '
+			+ 'The answer has the tabs, slots and warnings under tabSlots. In the timeline, joints holds the edges with their walls.',
+		example: [
+			...plate, { op: 'add_sketch', as: 'rib', plane: { axis: 'XZ', offset: 30 }, geometry: [{ rect: { from: [20, 2], to: [80, 42] } }] },
+			{ op: 'add_feature', as: 'shelf', kind: 'base_flange', profile: { sketch: '$rib' } },
+			{ op: 'add_feature', kind: 'tab_slot', edges: { body: '$shelf', near: [50, 30, 2] } },
+		],
+		base: () => ({ joints: [], make: 'both', count: null, width: null, offsets: [0, 0], protrusion: 0, clearance: null }),
+		translate: async (input, refs, current) => {
+			const change = without(input, 'edges', 'wall');
+			if (input.edges === undefined && input.wall === undefined) return change;
+			const before = current.joints as TabSlotDraft['joints'];
+			const edges: EdgePick[] = input.edges === undefined ? before.map(({ edge }) => edge) : await refs.edges(input.edges);
+			const wall = input.wall === undefined || input.wall === null ? null : await refs.face(input.wall, 'wall');
+			// An edge that stays keeps its wall, unless another is given or null asks for the nearest.
+			const kept = (edge: EdgePick) => input.wall === undefined ? before.find(joint => sameEdgePick(joint.edge, edge))?.wall ?? null : wall;
+			return { ...change, joints: edges.map(edge => ({ edge, wall: kept(edge) })) };
+		},
+	},
 	unfold: {
 		summary: 'Sheet metal: lays bends of a sheet flat where it stands, to cut across them. refold bends it back with the cuts.',
 		fields: {
@@ -190,15 +223,16 @@ export const sheetGuide = {
 	summary: 'Parts bent of sheet: a rule with thickness and bend radius, walls and bends, flat patterns with bend tables, and parts laid out on a sheet, as DXF.',
 	steps: [
 		'Set the rule first: { "op": "set_sheet_rule", "material": "steel", "thickness": 1.5, "radius": 2 }. Every operation takes its values from there, so that one change of the rule changes the whole part.',
-		'Start the sheet with base_flange, a flat plate, or contour_flange, a section bent along lines. Add walls with flange, folded edges with hem, and folds along a line with bend.',
+		'Start the sheet with base_flange, a flat plate, or contour_flange, a section bent along lines. Add walls with flange, folded edges with hem, and folds along a line with bend. Join sheets that meet square with tab_slot, after the bends.',
 		'Cut holes with hole or an extrusion with operation "cut". A sketch on a wall has axes of its own: give its points as [x, y, z] of the part. Compare the volume after a cut, as one that misses the sheet is no error. To cut across a bend, unfold the sheet, cut, and refold it.',
 		'Keep one thickness throughout: shell, pull, thicken and the like make a body that cannot be laid flat.',
-		'Add flat_pattern. The answer has its size, the bends and warnings: tell the user about the warnings. A DXF has the outline on the layer OUTLINE and the bend lines on BEND_UP and BEND_DOWN.',
+		'Add flat_pattern. The answer has its size, the bends and warnings: tell the user about the warnings, also those of tab_slot. A DXF has the outline on the layer OUTLINE and the bend lines on BEND_UP and BEND_DOWN.',
 		'To cut several parts from one sheet, add_nest lays flat patterns out on it.',
 	],
 	set_sheet_rule: {
 		form: '{ "op": "set_sheet_rule", and some of the fields below }. In place of a number, text is an expression: "wall". A part gets a rule with these defaults along with its first sheet metal operation.',
 		thickness: '2 by default.', radius: 'The inner radius of bends, 2.', kFactor: '0.44. It depends on the material and the tools: ask the user when flat sizes matter.', gap: 'Between walls at a corner, 1.',
+		clearance: 'Between a tab and its slot, on every side, 0.1. It depends on the laser and the sheet: ask the user when the fit matters.',
 		material: 'What the sheets are made of, as in set_material: "brushed-aluminum" by default, null for none. New sheets get it, and those that had the material of the rule change with it. It sets the look and the mass, not the radius or the K factor. set_material still changes a single body.',
 		corner: 'miter (default), overlap or open.', cornerRelief: '{ "shape": "none", "round" or "square", "size": 2 }, where two bends meet; none by default.', bendRelief: 'The same at the ends of a bend.',
 	},

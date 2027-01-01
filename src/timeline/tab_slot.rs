@@ -39,6 +39,8 @@ pub(crate) struct JointMade {
     /// Which of the joints of the step it is.
     pub joint: usize,
     pub wall: FacePick,
+    /// The end of the edge that the first offset is from.
+    pub start: [f64; 3],
     pub count: u32,
     pub width: f64,
     /// How far the tabs come out of the edge.
@@ -159,6 +161,7 @@ impl Part {
             joints.push(JointMade {
                 joint: index,
                 wall,
+                start: [site.origin.x, site.origin.y, site.origin.z],
                 count: row.count,
                 width: row.width,
                 length: facing.gap + facing.thickness + sizes.protrusion,

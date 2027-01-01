@@ -8,7 +8,7 @@ import type { AgentError, PartOperation } from '../frontend/src/automation/proto
 import { exportBodies } from '../frontend/src/modelExport';
 import type { MeasureReport } from '../frontend/src/measureProtocol';
 import type { BodySummary, DisplayBody, FaceProjection, ImportedStep } from '../frontend/src/modelProtocol';
-import { bodySeams, pointSource, sheetPieces } from '../frontend/src/modelQueries';
+import { bodySeams, pointSource, readTabSlots, sheetPieces, tabSlotMade } from '../frontend/src/modelQueries';
 import { ModelReplay } from '../frontend/src/modelReplay';
 import { encodeModelStep } from '../frontend/src/modelStepEncoding';
 import type { Feature, Project } from '../frontend/src/project';
@@ -41,7 +41,7 @@ const kernel: HeadlessKernel = {
 			const records = bodies.map(({ id }) => part.body_record(BigInt(id)));
 			const lost = Array.from(part.lost_edges());
 			const lostEdges = lost.length ? [{ id: lost[0], missing: lost[1], total: lost[2] }] : [];
-			return { bodies, records, failure, lostEdges, blockedFillets: Array.from(part.blocked_fillets()) };
+			return { bodies, records, failure, lostEdges, blockedFillets: Array.from(part.blocked_fillets()), tabSlots: part.has_part() ? readTabSlots(part, steps) : [] };
 		});
 	},
 	async bodyIds(steps, validate) {
@@ -59,6 +59,10 @@ const kernel: HeadlessKernel = {
 	async sheetPieces(step, steps) {
 		await startKernel();
 		return replay.run(steps.map(encodeModelStep), part => sheetPieces(part, step));
+	},
+	async tabSlotMade(step, steps) {
+		await startKernel();
+		return replay.run(steps.map(encodeModelStep), part => tabSlotMade(part, step));
 	},
 	async stepSeams(bodies, steps) {
 		await startKernel();

@@ -1,13 +1,14 @@
 import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { contentKey } from './contentKey';
 import type { ConstructionItem } from './construction';
-import type { DisplayBody, FaceProjection, FlatPattern, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane } from './modelProtocol';
-import { datumFrame, sketchProjectionSteps } from './modelInputs';
+import type { DisplayBody, FaceProjection, FlatPattern, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane, TabSlotMade } from './modelProtocol';
+import { resolvePartFeature } from './featureParameters';
+import { datumFrame, sketchProjectionSteps, tabSlotStep } from './modelInputs';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph, usedParameters } from './parameters';
 import type { MeshPlacement } from './meshReference';
-import { materialBodies, usesMeshes, withoutFlatPatterns, type Project } from './project';
+import { materialBodies, usesMeshes, withoutFlatPatterns, type Project, type TabSlotDraft, type TabSlotFeature } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 import { needsProjection, projectionSupport, sketchResolver, staticPlane } from './sketchReferences';
@@ -17,6 +18,8 @@ export interface PartBuild {
 	bodies: DisplayBody[];
 	/** What there is to know of the flat patterns, which are not among the bodies. */
 	flats?: ReadonlyMap<number, FlatPattern>;
+	/** What each Tab & Slot made, by id. */
+	tabSlots?: ReadonlyMap<number, TabSlotMade>;
 	/** The flat patterns as they lie beside the part. */
 	flatBodies?: DisplayBody[];
 	/** Each body's native record by body id, for interference checks. */
@@ -58,7 +61,7 @@ export interface PartBuildContext {
 	resolveSketches(sketches: Project['sketches'], parameters: Map<string, number>): Promise<ResolvedSketch[]>;
 	/** With the parameters of the project being built, which need not be those of the open document. */
 	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[], parameters: Map<string, number>): Promise<SketchState>;
-	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'stepSeams'>;
+	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'tabSlotMade' | 'stepSeams'>;
 	/** Hears the percent of the part being built each time it rises, by the key of the build. */
 	progress?(key: string, percent: number): void;
 }
@@ -233,6 +236,19 @@ export class PartBuildService {
 		});
 	}
 
+	/** What a Tab & Slot would make at the marker. Its joints without a wall get the nearest one. */
+	async tabSlotMade(project: Project, marker: TimelineMarker, feature: TabSlotDraft): Promise<TabSlotMade> {
+		// The copy to build lacks the parameters that only this operation uses.
+		const { feature: resolved, error } = resolvePartFeature(project, { ...feature, joints: [] }, parameterGraph(project.parameters).values);
+		if (error) throw new Error(error);
+		const step = { ...tabSlotStep(resolved as TabSlotFeature), joints: structuredClone(feature.joints) };
+		return this.enqueue(project, async copy => {
+			const { steps, failure, problems } = await this.prepare(copy, marker);
+			if (!steps.length) throw new Error(failure ?? [...problems.values()][0] ?? 'There is no sheet yet.');
+			return this.ask(step, steps, () => this.context.worker.tabSlotMade(step, steps));
+		});
+	}
+
 	/** How the faces of these bodies meet along their edges. */
 	seams(project: Project, marker: TimelineMarker, bodies: number[]): Promise<SeamReport> {
 		return this.enqueue(project, async copy => this.context.worker.stepSeams(bodies, (await this.prepare(copy, marker)).steps));
@@ -298,6 +314,6 @@ export class PartBuildService {
 		// The operation a build stopped at.
 		const stopped = /^Operation (\d+): (.*)/s.exec(built.failure ?? '');
 		if (stopped) problems.set(Number(stopped[1]), stopped[2]);
-		return { bodies, flats, flatBodies: built.bodies.filter(({ flat }) => flat), records, failure: built.failure ?? incomplete, problems, splitBodies };
+		return { bodies, flats, tabSlots: new Map(built.tabSlots), flatBodies: built.bodies.filter(({ flat }) => flat), records, failure: built.failure ?? incomplete, problems, splitBodies };
 	}
 }

@@ -8,7 +8,7 @@ import type { TimelineMarker } from '../partBuildService';
 import { usesMeshes, type Project } from '../project';
 import { bodyNames, type DocumentSource, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds, boundsReport } from './geometryQuery';
-import { flatPatternReport, isOutdated } from './sheetReport';
+import { flatPatternReport, isOutdated, tabSlotReport } from './sheetReport';
 import { MeshReader, type MeshHost } from './meshReader';
 import { PartDraft, type DraftBuilds, type DraftContext, type DraftOperation } from './partDraft';
 import { AgentError, type PartEdit } from './protocol';
@@ -102,6 +102,7 @@ export function draftContext(host: EditHost, document: DocumentSource, part: Par
 		projectFace: (...args) => built(host.projectFace(...args)),
 		buildSketch: (...args) => built(host.buildSketch(...args)),
 		pieces: (...args) => built(host.pieces(...args)),
+		tabSlotMade: (...args) => built(host.tabSlotMade(...args)),
 		nest: input => built(host.nest(input)),
 		mesh: new MeshReader(host.meshes),
 	};
@@ -164,6 +165,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 	const flatName = bodyNames(next, trial.bodies);
 	const materials = partBodyMaterials(project);
 	const flats = [...trial.flats ?? []].filter(([id, flat]) => JSON.stringify(known.flats?.get(id)) !== JSON.stringify(flat)).map(([id, flat]) => flatPatternReport(id, flatName(id), flat, materials));
+	const tabSlots = [...trial.tabSlots ?? []].filter(([id, made]) => JSON.stringify(known.tabSlots?.get(id)) !== JSON.stringify(made)).map(([id, made]) => tabSlotReport(id, names.get(id) ?? '', made));
 	const outdated = project.sketches.filter(sketch => isOutdated(sketch, trial.flats)).map(({ id, name }) => ({ id, name }));
 	const users = draft.usersOfChangedParameters();
 	return {
@@ -173,6 +175,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 		...draft.report(),
 		bodies,
 		...(flats.length ? { flatPatterns: flats } : {}),
+		...(tabSlots.length ? { tabSlots } : {}),
 		...(outdated.length ? { outdatedNests: outdated } : {}),
 		...(draft.deleted.length ? { deleted: draft.deleted } : {}),
 		...(problems.length ? { problems } : {}),

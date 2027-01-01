@@ -85,7 +85,7 @@ export type { PullGizmoState } from './pullGizmo';
 export type { RevolveGizmoState } from './revolveGizmo';
 export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody' | 'flatPattern';
-type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread' | 'flatPattern' | 'unfold';
+type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread' | 'flatPattern' | 'unfold' | 'tabWall';
 
 /**
  * Content shown instead of the part, such as the assembly. While an overlay is set the part's
@@ -138,7 +138,7 @@ export type ReferenceTarget =
 	| { kind: 'select'; id: number; mode: SelectionMode; open: boolean }
 	| { kind: 'pick'; pick: ReferencePick };
 
-export type ViewportPickMode = 'none' | 'refold' | 'reference' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'flatPattern' | 'unfold' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'refold' | 'reference' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'flatPattern' | 'unfold' | 'tabWall' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 
 /** The modes whose arrows and rings are those of the transform gizmo. */
 /** The modes in which a body is shown as a tool on its edges would leave it: Bend is one too, and picks its line as a path. */
@@ -358,7 +358,7 @@ export function createViewport(
 	onReference?: (target: ReferenceTarget) => void,
 ) {
 	const popupOrigins: Partial<Record<PopupTool, Point3>> = {};
-	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [], flatPattern: [], unfold: [] };
+	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [], flatPattern: [], unfold: [], tabWall: [] };
 	let holeFace: BodyPick | undefined;
 	let holeEdges: readonly EdgePick[] = [];
 	let holePoints: readonly Point3[] = [];
@@ -430,7 +430,7 @@ export function createViewport(
 		if (isHoleMode()) return 'hole';
 		if (pickMode === 'thread') return 'thread';
 		if (pickMode === 'draftPlane') return 'draft';
-		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') return pickMode;
+		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'tabWall') return pickMode;
 	};
 	const isMirrorMode = () => pickMode === 'mirror' || pickMode === 'mirrorFace' || pickMode === 'mirrorConstruction' || pickMode === 'mirrorPlane';
 	const isPatternMode = (mode: ViewportPickMode = pickMode): boolean =>
@@ -992,6 +992,11 @@ export function createViewport(
 	pathSnaps.renderOrder = VIEWPORT_STYLES.renderOrder.pathSnaps;
 	pathSnaps.frustumCulled = pathSnaps.visible = false;
 	scene.add(pathSnaps);
+	/** The ends of the edges for tabs that the first offset is from. */
+	const edgeStarts = new Points(new BufferGeometry(), highlightedPoints);
+	edgeStarts.renderOrder = VIEWPORT_STYLES.renderOrder.pathSnaps;
+	edgeStarts.frustumCulled = edgeStarts.visible = false;
+	scene.add(edgeStarts);
 	const originQuadrantGeometry = new PlaneGeometry(0.5, 0.5);
 	const originOutlineGeometry = new LineSegmentsGeometry().setPositions([
 		-0.5, -0.5, 0,  0.5, -0.5, 0,
@@ -1356,7 +1361,7 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || isSheetTool(pickMode) || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'tabWall' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || isSheetTool(pickMode) || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
 			|| (pickMode === 'alignSnap' && alignHover !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| hoveredReference !== undefined || referenceHover !== undefined
@@ -3417,7 +3422,7 @@ export function createViewport(
 				hovered = hit?.target.kind === 'face' ? hit.target.pick : undefined;
 				hoveredSweepCurve = hit?.points;
 				constructionGizmo.setMarkers([], undefined, hit?.target.kind === 'construction' ? hit.target.id : undefined);
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'tabWall') {
 				hoveredPlane = hoveredProfile = undefined;
 				hovered = overArrow ? undefined : pickFaceToolFaceAt(x, y);
 				if (pickMode === 'moveFace') constructionGizmo.setMarkers([]);
@@ -3756,7 +3761,7 @@ export function createViewport(
 			} else if (pickMode === 'splitTool') {
 				const hit = pickSplitToolAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 9);
 				if (hit) onSplitToolPick?.(hit.target);
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'tabWall') {
 				const pick = pickFaceToolFaceAt(event.clientX, event.clientY);
 				if (pick) onFaceToolPick(pick, pickMode);
 			} else if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
@@ -6331,6 +6336,14 @@ export function createViewport(
 		render();
 	}
 
+	function setEdgeStarts(points: readonly Point3[]): void {
+		if (!points.length && !edgeStarts.visible) return;
+		edgeStarts.visible = points.length > 0;
+		edgeStarts.geometry.dispose();
+		edgeStarts.geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(points.flat(), 3));
+		render();
+	}
+
 	function syncPathSnaps(path: Path | undefined): void {
 		pathSnaps.visible = Boolean(path);
 		if (!path) return;
@@ -6547,5 +6560,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, markFitPoint, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeLine, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, look, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setFlatPreview, setNestPreview, markBend, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFlangeGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setPathSplines, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, markFitPoint, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeLine, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, look, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setFlatPreview, setNestPreview, markBend, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFlangeGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setPathSplines, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setEdgeStarts, setVisibility, setBodyMaterials, setTheme };
 }

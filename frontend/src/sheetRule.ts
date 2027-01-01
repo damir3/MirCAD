@@ -23,6 +23,8 @@ export interface SheetRule {
 	kFactor: number;
 	/** The gap between walls that meet at a corner. */
 	gap: number;
+	/** Between a tab and its slot, on each side. */
+	clearance: number;
 	corner: SheetCorner;
 	cornerRelief: Relief;
 	bendRelief: Relief;
@@ -35,7 +37,7 @@ export interface SheetRule {
 export type FromRule = number | null;
 
 export const defaultSheetRule = (): SheetRule => ({
-	thickness: 2, radius: 2, kFactor: 0.44, gap: 1, corner: 'miter',
+	thickness: 2, radius: 2, kFactor: 0.44, gap: 1, clearance: 0.1, corner: 'miter',
 	cornerRelief: { shape: 'none', size: 2 }, bendRelief: { shape: 'none', size: 2 },
 });
 
@@ -51,6 +53,8 @@ export const validHemAngle = (value: unknown): value is number => typeof value =
 export const validFlangeAngle = (value: unknown): value is number => typeof value === 'number' && value >= minFlangeAngle && value <= maxFlangeAngle;
 /** Also of the gap between walls, which can be closed. */
 export const validFlangeOffset = (value: unknown): value is number => size(value, 0);
+/** How far tabs come out of a wall, or stay back in it. */
+export const validProtrusion = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= maxSheetSize;
 
 /** From the inner side of the sheet to the outer. */
 export const validKFactor = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 1;
@@ -61,6 +65,7 @@ export const sheetRuleFields: readonly { id: string; label: string; min: number;
 	{ id: 'sheet-rule-radius', label: 'Bend Radius', min: minSheetSize, max: maxSheetSize, get: rule => rule.radius, set: (rule, value) => { rule.radius = value; } },
 	{ id: 'sheet-rule-k-factor', label: 'K Factor', min: 0, max: 1, get: rule => rule.kFactor, set: (rule, value) => { rule.kFactor = value; } },
 	{ id: 'sheet-rule-gap', label: 'Miter Gap', min: 0, max: maxSheetSize, get: rule => rule.gap, set: (rule, value) => { rule.gap = value; } },
+	{ id: 'sheet-rule-clearance', label: 'Slot Clearance', min: 0, max: maxSheetSize, get: rule => rule.clearance, set: (rule, value) => { rule.clearance = value; } },
 	{ id: 'sheet-rule-corner-relief-size', label: 'Corner Relief Size', min: minSheetSize, max: maxSheetSize, get: rule => rule.cornerRelief.size, set: (rule, value) => { rule.cornerRelief.size = value; } },
 	{ id: 'sheet-rule-bend-relief-size', label: 'Bend Relief Size', min: minSheetSize, max: maxSheetSize, get: rule => rule.bendRelief.size, set: (rule, value) => { rule.bendRelief.size = value; } },
 ];
@@ -110,10 +115,11 @@ export function readSheetRule(value: unknown): SheetRule | undefined {
 		if ((shape !== 'none' && shape !== 'round' && shape !== 'square') || typeof size !== 'number') throw invalid();
 		return { shape, size };
 	};
-	const { thickness, radius, kFactor, gap, corner, cornerRelief, bendRelief, material, expressions } = record(value);
-	if (typeof thickness !== 'number' || typeof radius !== 'number' || typeof kFactor !== 'number' || typeof gap !== 'number'
+	// Rules had no clearance before there were tabs and slots.
+	const { thickness, radius, kFactor, gap, clearance = defaultSheetRule().clearance, corner, cornerRelief, bendRelief, material, expressions } = record(value);
+	if (typeof thickness !== 'number' || typeof radius !== 'number' || typeof kFactor !== 'number' || typeof gap !== 'number' || typeof clearance !== 'number'
 		|| (corner !== 'miter' && corner !== 'overlap' && corner !== 'open') || (material !== undefined && !isMaterialId(material))) throw invalid();
-	const rule: SheetRule = { thickness, radius, kFactor, gap, corner, cornerRelief: relief(cornerRelief), bendRelief: relief(bendRelief) };
+	const rule: SheetRule = { thickness, radius, kFactor, gap, clearance, corner, cornerRelief: relief(cornerRelief), bendRelief: relief(bendRelief) };
 	if (sheetRuleError(rule)) throw invalid();
 	const read = readExpressions(expressions, sheetRuleFields.map(field => field.id));
 	return { ...rule, ...(material === undefined ? {} : { material }), ...(read ? { expressions: read } : {}) };
@@ -142,7 +148,7 @@ export function sheetRuleSummary({ thickness, radius, kFactor }: SheetRule): str
 
 /** Whether an operation belongs to sheet metal: a Base Flange is an extrusion marked as one. */
 export function isSheetMetalFeature(feature: Feature): boolean {
-	return feature.kind === 'contour_flange' || feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'bend' || feature.kind === 'flat_pattern'
+	return feature.kind === 'contour_flange' || feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'tab_slot' || feature.kind === 'bend' || feature.kind === 'flat_pattern'
 		|| feature.kind === 'unfold' || feature.kind === 'refold'
 		|| (feature.kind === 'extrusion' && feature.sheet !== undefined);
 }
@@ -158,6 +164,7 @@ export function followsSheetRule(feature: Feature): boolean {
 		|| ((feature.kind === 'flat_pattern' || feature.kind === 'unfold') && feature.kFactor === null)
 		|| (feature.kind === 'contour_flange' && (feature.thickness === null || feature.radius === null))
 		|| (feature.kind === 'hem' && (feature.radius === null || feature.gap === null))
+		|| (feature.kind === 'tab_slot' && feature.clearance === null)
 		|| (feature.kind === 'bend' && (feature.radius === null || feature.kFactor === null))
 		|| (feature.kind === 'flange' && [feature.radius, feature.gap, feature.corner, feature.cornerRelief, feature.bendRelief].includes(null));
 }
@@ -173,6 +180,7 @@ export function withSheetRule(feature: Feature, saved: SheetRule | undefined, va
 	}
 	if (feature.kind === 'flat_pattern' || feature.kind === 'unfold') return { feature: { ...feature, kFactor: feature.kFactor ?? rule.kFactor } };
 	if (feature.kind === 'hem') return { feature: { ...feature, radius: feature.radius ?? rule.radius, gap: feature.gap ?? rule.gap } };
+	if (feature.kind === 'tab_slot') return { feature: { ...feature, clearance: feature.clearance ?? rule.clearance } };
 	if (feature.kind === 'bend') return { feature: { ...feature, radius: feature.radius ?? rule.radius, kFactor: feature.kFactor ?? rule.kFactor } };
 	if (feature.kind === 'flange') {
 		return { feature: {

@@ -67,6 +67,28 @@ test('without a browser, a tray is bent from sheet and written flat', options, a
 	assert.equal((await ok('export_model', { path: 'sheet.dxf', item: nest.id })).nest.placed, 4);
 });
 
+test('without a browser, a shelf locks in a plate with the clearance of the rule', options, async context => {
+	const { call, edit, version } = await start(context, folderOf(context));
+	const report = await edit([
+		{ op: 'set_sheet_rule', thickness: 2, clearance: 0.2 }, { op: 'set_parameter', name: 'tab', expression: 8 },
+		{ op: 'add_sketch', as: 'base', plane: 'XY', geometry: [{ rect: { from: [0, 0], to: [100, 60] } }] },
+		{ op: 'add_feature', as: 'plate', kind: 'base_flange', profile: { sketch: '$base' } },
+		{ op: 'add_sketch', as: 'rib', plane: { axis: 'XZ', offset: 30 }, geometry: [{ rect: { from: [20, 2], to: [80, 42] } }] },
+		{ op: 'add_feature', as: 'shelf', kind: 'base_flange', profile: { sketch: '$rib' } },
+		{ op: 'add_feature', as: 'lock', kind: 'tab_slot', edges: { body: '$shelf', near: [50, 30, 2] }, count: 2, width: 'tab' },
+	]);
+	const [plate, shelf] = report.bodies.added;
+	near(plate.volume, 12_000 - 2 * 8.4 * 2.4 * 2);
+	near(shelf.volume, 4_800 + 2 * 8 * 2 * 2);
+	const [{ id, edges: [edge] }] = report.tabSlots;
+	assert.deepEqual([edge.wall, edge.count, edge.slot], [plate.id, 2, [8.4, 2.4]]);
+	const expectedVersion = await version();
+	const { isError, value } = await call('edit_part', { expectedVersion, label: 'Edit', operations: [{ op: 'edit_feature', id, set: { edges: { body: shelf.id, near: [50, 30, 42] } } }] });
+	assert.ok(isError);
+	assert.match(String(value.message), /wall/);
+	assert.equal(await version(), expectedVersion);
+});
+
 test('without a browser, a part is built, changed, undone, saved and opened again', options, async context => {
 	const folder = folderOf(context);
 	const { client, call, ok, edit } = await start(context, folder);

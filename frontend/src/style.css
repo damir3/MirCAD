@@ -3593,6 +3593,7 @@ button.mircad-ordered-label {
   margin-top: 8px;
 }
 
+.tab-slot-summary,
 .flat-pattern-warnings {
   margin: 8px 0 0;
   color: var(--text-secondary);

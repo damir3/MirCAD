@@ -3,7 +3,7 @@ import { buildPercent, timelineSize, type BuildProgress } from './buildProgress'
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import { exportStatus } from './modelProtocol';
-import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelMesh, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
+import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelMesh, ModelResult, ModelStep, ProjectionSupport, SketchSupport, TabSlotMade } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { sketchFeatureIndex } from './modelInputs';
 import { isPlacedBy, needsProjection, projectionSupport, sketchResolver } from './sketchReferences';
@@ -76,6 +76,7 @@ export class ModelBuildCoordinator {
 	private blocked = new Map<number, string>();
 	private blockedFillets: readonly number[] = [];
 	private lostEdges = new Map<number, LostEdges>();
+	private tabSlots: ReadonlyMap<number, TabSlotMade> = new Map();
 	private lostFaces = new Set<number>();
 	private sketchPlacements = new Map<number, Placement>();
 	private editingFeature: number | undefined;
@@ -124,6 +125,8 @@ export class ModelBuildCoordinator {
 	get kernelBlockedFillets(): readonly number[] { return this.blockedFillets; }
 	/** Fillets and chamfers built without some of their edges, by id. */
 	get kernelLostEdges(): ReadonlyMap<number, LostEdges> { return this.lostEdges; }
+	/** What each Tab & Slot made, by id. */
+	get tabSlotsMade(): ReadonlyMap<number, TabSlotMade> { return this.tabSlots; }
 	/** Sketches whose face the model no longer has, by id. */
 	get sketchesWithoutFace(): ReadonlySet<number> { return this.lostFaces; }
 	get placements(): ReadonlyMap<number, Placement> { return this.sketchPlacements; }
@@ -250,6 +253,7 @@ export class ModelBuildCoordinator {
 			if (!rolledBack) {
 				this.blockedFillets = data.blockedFillets;
 				this.lostEdges = new Map(data.lostEdges.map(lost => [lost.id, lost]));
+				this.tabSlots = new Map(data.tabSlots);
 			}
 			const failure = data.failure ?? (data.blockedFillets.length ? this.timeline.blockedStatus(data.blockedFillets[0]) : undefined);
 			if (!rolledBack) this.buildFailed = failure !== undefined;
@@ -329,6 +333,7 @@ export class ModelBuildCoordinator {
 		this.display.clearEdgeSelection();
 		this.blockedFillets = [];
 		this.lostEdges.clear();
+		this.tabSlots = new Map();
 		this.lostFaces.clear();
 		this.sketchPlacements.clear();
 		this.currentBodies = [];

@@ -150,6 +150,8 @@
                 title="Hem" aria-label="Hem" aria-pressed="false" disabled></button>
               <button id="bend-tool" class="tool-btn" type="button" data-icon="bend"
                 title="Bend" aria-label="Bend" aria-pressed="false" disabled></button>
+              <button id="tab-slot-tool" class="tool-btn" type="button" data-icon="tabSlot"
+                title="Tab &amp; Slot" aria-label="Tab &amp; Slot" aria-pressed="false" disabled></button>
               <button id="unfold-tool" class="tool-btn" type="button" data-icon="unfold"
                 title="Unfold (U)" aria-label="Unfold" aria-keyshortcuts="U" aria-pressed="false" disabled></button>
               <button id="refold-tool" class="tool-btn" type="button" data-icon="refold"
@@ -1908,6 +1910,81 @@
                 <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
             </form>
+            <form id="tab-slot-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="tabSlot"></span>Tab &amp; Slot</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Edges</span>
+                <span class="mircad-profile-picker">
+                  <button id="tab-slot-pick-edges" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Pick edges for tabs" aria-pressed="false">Select in 3D</button>
+                  <button id="tab-slot-clear-edges" class="mircad-clear-btn" type="button"
+                    title="Clear edges" aria-label="Clear edges" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Wall</span>
+                <span class="mircad-profile-picker">
+                  <button id="tab-slot-pick-wall" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Pick the wall" aria-pressed="false">Nearest</button>
+                  <button id="tab-slot-clear-wall" class="mircad-clear-btn" type="button"
+                    title="Take the nearest walls" aria-label="Take the nearest walls" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Make</span>
+                <div id="tab-slot-make" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Make"></div>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="tab-slot-count">Count</label>
+                <button id="tab-slot-count-rule" class="mircad-rule-link" type="button" aria-label="Count chosen for each edge" aria-pressed="false">Auto</button>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-count" class="mircad-field" type="number" min="1" max="200" step="1">
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="tab-slot-width">Width</label>
+                <button id="tab-slot-width-rule" class="mircad-rule-link" type="button" aria-label="Width chosen for each edge" aria-pressed="false">Auto</button>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-width" class="mircad-field" type="number" min="0.001" step="any">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" title="From the end of each edge that has a dot">
+                <label class="inspector-param-label" for="tab-slot-offset-start">Start Offset</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-offset-start" class="mircad-field" type="number" min="0" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" title="From the end of each edge without a dot">
+                <label class="inspector-param-label" for="tab-slot-offset-end">End Offset</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-offset-end" class="mircad-field" type="number" min="0" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" title="How far the tabs come out of the wall. Less than zero leaves them within it.">
+                <label class="inspector-param-label" for="tab-slot-protrusion">Protrusion</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-protrusion" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" title="Between a tab and its slot, on each side">
+                <label class="inspector-param-label" for="tab-slot-clearance">Clearance</label>
+                <button id="tab-slot-clearance-rule" class="mircad-rule-link" type="button" aria-label="Clearance from the rule" aria-pressed="false">Rule</button>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-clearance" class="mircad-field" type="number" min="0" step="any" value="0.1" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <p id="tab-slot-summary" class="tab-slot-summary" hidden></p>
+              <p id="tab-slot-warnings" class="flat-pattern-warnings" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="tab-slot-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
             <form id="bend-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="bend"></span>Bend</h2>
               <div class="inspector-param-row">
@@ -2182,6 +2259,13 @@
                       <label class="inspector-param-label" for="sheet-rule-gap">Miter Gap</label>
                       <span class="inspector-value-group mircad-unit-input">
                         <input id="sheet-rule-gap" class="mircad-field" data-popup="off" type="number" min="0" step="any" value="1" required>
+                        <span>mm</span>
+                      </span>
+                    </div>
+                    <div class="inspector-param-row" title="Between a tab and its slot, on each side">
+                      <label class="inspector-param-label" for="sheet-rule-clearance">Slot Clearance</label>
+                      <span class="inspector-value-group mircad-unit-input">
+                        <input id="sheet-rule-clearance" class="mircad-field" data-popup="off" type="number" min="0" step="any" value="0.1" required>
                         <span>mm</span>
                       </span>
                     </div>

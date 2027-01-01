@@ -7,7 +7,7 @@ import { mircadIcons } from './icons';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import { isPlacedBy, staticPlane } from './sketchReferences';
 import type { DisplayRegion, DisplaySketch, FaceProjection, SketchPlane } from './modelProtocol';
-import { isSheetFeature, sheetResults } from './project';
+import { isSheetFeature, sheetResults, tabSlotBodies } from './project';
 import type { Feature, SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 import type { SketchSession } from './sketchSession';
@@ -190,6 +190,7 @@ export class WorkspaceViewport {
 		}
 		const results = new Set(feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 			? feature.edges.map(edge => edge.body)
+			: feature.kind === 'tab_slot' ? tabSlotBodies(feature)
 			: feature.kind === 'flat_pattern' ? [feature.id]
 			: feature.kind === 'unfold' ? [feature.face.body]
 			: feature.kind === 'bend' || feature.kind === 'refold' ? [feature.body]

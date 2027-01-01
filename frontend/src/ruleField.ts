@@ -1,8 +1,14 @@
 import type { FromRule } from './sheetRule';
 
+const ruleTitles = {
+	followed: 'The value of the sheet metal rule. Click to keep it as a value of this operation.',
+	own: 'Take the value from the sheet metal rule',
+};
+
 /**
- * A number an operation takes from the sheet metal rule until it is given its own. The button beside
- * the field, `<id>-rule`, tells which it is and switches between them; so does typing a number.
+ * A number an operation takes from the sheet metal rule until it is given its own, or from elsewhere with other
+ * `titles`. The button beside the field, `<id>-rule`, tells which it is and switches between them; so does
+ * typing a number. While there is no value to take, the field is empty.
  */
 export class RuleField {
 	private readonly toggle: HTMLButtonElement;
@@ -11,7 +17,8 @@ export class RuleField {
 	/** What the field had when it last followed the rule: going back to it, as Escape does, follows again. */
 	private left: string | undefined;
 
-	constructor(private readonly field: HTMLInputElement, private readonly ruleValue: () => number, private readonly changed: () => void) {
+	constructor(private readonly field: HTMLInputElement, private readonly ruleValue: () => number | undefined, private readonly changed: () => void,
+		private readonly titles = ruleTitles) {
 		this.toggle = document.getElementById(`${field.id}-rule`) as HTMLButtonElement;
 		this.toggle.onclick = () => {
 			this.follow(!this.followed);
@@ -48,7 +55,7 @@ export class RuleField {
 	/** Leave the rule with the number as it is. */
 	release(): void {
 		if (!this.followed) return;
-		this.left = String(this.ruleValue());
+		this.left = this.ruleText();
 		this.followed = false;
 		this.render();
 	}
@@ -59,9 +66,13 @@ export class RuleField {
 		this.refresh();
 	}
 
+	private ruleText(): string {
+		return String(this.ruleValue() ?? '');
+	}
+
 	/** Show the number the rule has now, unless it is being edited. */
 	refresh(): void {
-		const value = String(this.ruleValue());
+		const value = this.ruleText();
 		if (this.following && this.field.value !== value) this.field.value = value;
 		this.render();
 	}
@@ -70,7 +81,7 @@ export class RuleField {
 		const { toggle } = this;
 		toggle.hidden = !this.shown;
 		toggle.setAttribute('aria-pressed', String(this.followed));
-		toggle.title = this.followed ? 'The value of the sheet metal rule. Click to keep it as a value of this operation.' : 'Take the value from the sheet metal rule';
+		toggle.title = this.followed ? this.titles.followed : this.titles.own;
 		this.field.closest('.inspector-param-row')!.classList.toggle('mircad-from-rule', this.following);
 	}
 }

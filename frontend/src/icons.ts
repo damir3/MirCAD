@@ -232,6 +232,10 @@ import hemRope from './assets/icons/hem-rope.svg?raw';
 import hemPositionInside from './assets/icons/hem-position-inside.svg?raw';
 import hemPositionOutside from './assets/icons/hem-position-outside.svg?raw';
 import hemPositionAdjacent from './assets/icons/hem-position-adjacent.svg?raw';
+import tabSlot from './assets/icons/tab-slot.svg?raw';
+import tabSlotBoth from './assets/icons/tab-slot-both.svg?raw';
+import tabSlotTabs from './assets/icons/tab-slot-tabs.svg?raw';
+import tabSlotSlots from './assets/icons/tab-slot-slots.svg?raw';
 import bend from './assets/icons/bend.svg?raw';
 import bendLineStart from './assets/icons/bend-line-start.svg?raw';
 import bendLineCenter from './assets/icons/bend-line-center.svg?raw';
@@ -450,6 +454,10 @@ export const mircadIcons = {
 	hemPositionInside,
 	hemPositionOutside,
 	hemPositionAdjacent,
+	tabSlot,
+	tabSlotBoth,
+	tabSlotTabs,
+	tabSlotSlots,
 	bend,
 	bendLineStart,
 	bendLineCenter,

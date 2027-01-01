@@ -283,6 +283,7 @@ export interface SheetRuleFields {
 	radius?: number | string;
 	kFactor?: number | string;
 	gap?: number | string;
+	clearance?: number | string;
 	corner?: string;
 	cornerRelief?: { shape?: string; size?: number | string };
 	bendRelief?: { shape?: string; size?: number | string };

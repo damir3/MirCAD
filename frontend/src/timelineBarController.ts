@@ -21,6 +21,7 @@ import {
 } from './timelineModel';
 import { createTimelineMarker, positionTimelineMarker } from './timelineMarkerView';
 import { missingSheetEdge, missingSheetFace } from './sheetToolController';
+import { missingTabJoint } from './tabSlotController';
 import { missingTrimInput } from './trimToolController';
 import { missingFillInput } from './boundaryFillController';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -381,6 +382,7 @@ export class TimelineBarController {
 			case 'flange':
 			case 'hem':
 			case 'extend': return missingSheetEdge;
+			case 'tab_slot': return missingTabJoint;
 			case 'trim': return missingTrimInput;
 			case 'boundary_fill': return missingFillInput;
 			default: return this.workspace.edgeTools.missingFilletEdge;

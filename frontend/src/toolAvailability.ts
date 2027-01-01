@@ -54,6 +54,7 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	contourFlange: [{ sketches: 1 }],
 	flange: [{ solidBodies: 1 }],
 	hem: [{ solidBodies: 1 }],
+	tabSlot: [{ solidBodies: 1 }],
 	bend: [{ sketches: 1 }, { solidBodies: 1 }],
 	unfold: [{ solidBodies: 1 }],
 	refold: [{ unfolded: 1 }],

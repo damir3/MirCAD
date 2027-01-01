@@ -184,6 +184,7 @@ fn a_sheet_stands_in_a_plate() {
     };
     assert_eq!((joint.joint, joint.count, joint.width), (0, 2, 10.0));
     assert_eq!((joint.wall.body, joint.wall.face.role.as_str()), (1, "end"));
+    assert!([20.0, 80.0].contains(&joint.start[0]) && joint.start[1..] == [30.0, 2.0]);
     close(joint.length, 2.0);
     close(joint.slot[0], 10.2);
     close(joint.slot[1], 2.2);
@@ -645,4 +646,32 @@ fn a_preview_has_the_bodies_and_the_walls() {
     let ids: Vec<u64> = shown.bodies.iter().map(|body| body.id).collect();
     assert_eq!(ids, [1, 3]);
     assert_eq!(shown.tab_slots[&20].joints[0].wall.body, 1);
+}
+
+/// A channel 60 wide, 40 high and 50 long on XY, whose end is one face around its bends.
+fn channel() -> Value {
+    let points = [[0.0, 40.0], [0.0, 0.0], [60.0, 0.0], [60.0, 40.0]];
+    let curves: Vec<Value> = (0..3)
+        .map(|i| {
+            let line = json!({ "type": "line", "a": points[i], "b": points[i + 1] });
+            json!({ "id": i.to_string(), "segments": [line] })
+        })
+        .collect();
+    json!({
+        "kind": "contour_flange", "id": 1, "plane": { "axis": "XY", "offset": 0.0 },
+        "curves": curves, "thickness": 2.0, "radius": 2.0, "length": 50.0,
+    })
+}
+
+#[test]
+fn walls_that_share_an_end_face_each_get_tabs() {
+    let side = new(3, [-5.0, -5.0, -2.0], [65.0, 45.0, 0.0]);
+    let end = |line: usize| edge(1, face(1, &format!("side:{line}/back")), face(1, "start"));
+    let joints = [0, 2].map(|line| joint(end(line)));
+    let more = json!({ "count": 2, "width": 8.0 });
+    let whole = build(vec![channel(), side.clone()]);
+    let part = build(vec![channel(), side, tabs(&joints, more)]);
+    assert_eq!(part.tab_slots[&20].joints.len(), 2);
+    close(volume(&part, 1) - volume(&whole, 1), 4.0 * 8.0 * 2.0 * 2.0);
+    close(volume(&whole, 3) - volume(&part, 3), 4.0 * 8.2 * 2.2 * 2.0);
 }

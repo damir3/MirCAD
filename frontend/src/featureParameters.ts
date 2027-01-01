@@ -1,11 +1,11 @@
 import { defaultFeatureName } from './featureName';
-import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxFlangeAngle, maxHemAngle, maxStitchTolerance, minFlangeAngle, minHemAngle, validExtendDistance, validOffsetDistance, validRuled, validStitchTolerance, validThickness } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxFlangeAngle, maxHemAngle, maxStitchTolerance, maxTabs, minFlangeAngle, minHemAngle, validExtendDistance, validOffsetDistance, validRuled, validStitchTolerance, validTabCount, validThickness } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
-import { minSheetSize, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validSheetSize, withSheetRule } from './sheetRule';
+import { minSheetSize, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
 import { threadError } from './threadParameters';
 import { revolutionAngles, sheetSources, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
@@ -74,6 +74,14 @@ export function featureInputs(feature: Feature): NumericInput[] {
 				...(feature.radius === null || feature.type === 'flat' ? [] : [scalar('flange-radius', feature, 'radius', minSheetSize)]),
 				...(['flange-offset-start', 'flange-offset-end'] as const).map((id, end): NumericInput => ({ id, min: 0, assign: value => { feature.offsets[end] = value; } })),
 				...(feature.gap === null ? [] : [scalar('flange-gap', feature, 'gap', 0)]),
+			];
+		case 'tab_slot':
+			return [
+				...(feature.count === null ? [] : [{ id: 'tab-slot-count', min: 1, max: maxTabs, assign: (value: number) => { feature.count = Math.round(value); } }]),
+				...(feature.width === null ? [] : [scalar('tab-slot-width', feature, 'width', minSheetSize)]),
+				...(['tab-slot-offset-start', 'tab-slot-offset-end'] as const).map((id, end): NumericInput => ({ id, min: 0, assign: value => { feature.offsets[end] = value; } })),
+				scalar('tab-slot-protrusion', feature, 'protrusion'),
+				...(feature.clearance === null ? [] : [scalar('tab-slot-clearance', feature, 'clearance', 0)]),
 			];
 		case 'bend':
 			return [
@@ -277,6 +285,9 @@ function invalidDimensions(feature: Feature): string | undefined {
 			? undefined : 'Invalid Flat Pattern parameters.';
 		case 'hem': return validSheetSize(feature.length) && validHemAngle(feature.angle) && feature.offsets.every(validFlangeOffset)
 			&& (feature.radius === null || validSheetSize(feature.radius)) && (feature.gap === null || validFlangeOffset(feature.gap)) ? undefined : 'Invalid Hem dimensions.';
+		case 'tab_slot': return (feature.count === null || validTabCount(feature.count)) && (feature.width === null || validSheetSize(feature.width))
+			&& feature.offsets.every(validFlangeOffset) && validProtrusion(feature.protrusion)
+			&& (feature.clearance === null || validFlangeOffset(feature.clearance)) ? undefined : 'Invalid Tab & Slot dimensions.';
 		case 'bend': return validFlangeAngle(feature.angle) && (feature.radius === null || validSheetSize(feature.radius))
 			&& (feature.kFactor === null || validKFactor(feature.kFactor)) ? undefined : 'Invalid Bend dimensions.';
 		case 'flange': return validSheetSize(feature.length) && validFlangeAngle(feature.angle) && feature.offsets.every(validFlangeOffset)

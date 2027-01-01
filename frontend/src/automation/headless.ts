@@ -24,7 +24,7 @@ import { AgentError, type AgentStatus, type ViewLayer, type ViewState, type View
 import { cameraFor, viewDirections, type LayerChange } from './viewEdit';
 
 /** The kernel, as the application reaches it: its worker answers without a model on screen. */
-export type HeadlessKernel = Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'stepSeams'
+export type HeadlessKernel = Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'tabSlotMade' | 'stepSeams'
 	| 'importStep' | 'measureAssembly' | 'bodySizes' | 'exportAssembly' | 'interference'>;
 
 /** What the sketch editor does for MirCAD without being shown. */
@@ -192,8 +192,8 @@ export class HeadlessDocument {
 	}
 
 	private async build(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
-		const { bodies, flats, records, failure, problems } = await this.builds.build(project, marker);
-		return { bodies, flats, records: async ids => ids.map(id => records?.get(id)), failure, problems };
+		const { bodies, flats, tabSlots, records, failure, problems } = await this.builds.build(project, marker);
+		return { bodies, flats, tabSlots, records: async ids => ids.map(id => records?.get(id)), failure, problems };
 	}
 
 	/** Builds the active part, so that what is wrong with it is known. */
@@ -283,6 +283,7 @@ export class HeadlessDocument {
 			placeSketch: (...args) => builds.sketch(...args),
 			projectFace: (...args) => builds.projectFace(...args),
 			pieces: (...args) => builds.pieces(...args),
+			tabSlotMade: (...args) => builds.tabSlotMade(...args),
 			seams: (...args) => builds.seams(...args),
 			buildSketch: input => sketcher.build(input),
 			nest: async input => nest(input),

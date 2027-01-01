@@ -45,6 +45,7 @@ export function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[feature.kind === 'pipe' ? 'pipe' : feature.shape.type]} ${index + 1}`;
 	if (feature.kind === 'flange') return `Flange ${index + 1}`;
 	if (feature.kind === 'hem') return `Hem ${index + 1}`;
+	if (feature.kind === 'tab_slot') return `Tab & Slot ${index + 1}`;
 	if (feature.kind === 'bend') return `Bend ${index + 1}`;
 	if (feature.kind === 'unfold') return `Unfold ${index + 1}`;
 	if (feature.kind === 'refold') return `Refold ${index + 1}`;

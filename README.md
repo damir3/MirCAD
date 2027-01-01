@@ -29,7 +29,7 @@ To start from a ready-made model, choose **File > Examples**. There are mechanis
 - **Feature history.** Edit, suppress, or insert operations at any step of the timeline.
 - **Modeling after a mesh.** Import an STL, 3MF, or 3D scan, and build an exact part after its recognized faces and sections.
 - **Surface modeling.** Create, trim, stitch, and thicken surfaces, and check how smoothly they meet.
-- **Sheet metal.** Bend flanges, hems, and folds that follow one rule for thickness and radius, then save flat patterns and nested sheets as DXF.
+- **Sheet metal.** Bend flanges, hems, and folds that follow one rule for thickness and radius, lock sheets together with tabs and slots, then save flat patterns and nested sheets as DXF.
 - **Assemblies.** Connect components with joints and motion links, drag mechanisms, and make exploded views.
 - **Materials.** Choose plastics, metals, wood, and stone from the library, or create your own. Their densities give the masses of parts.
 - **Inspection.** Measure sizes and masses, cut sections, find interference, and export a bill of materials.

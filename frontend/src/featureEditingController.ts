@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyOptions' | 'checkpoint' | 'circularPatternToolController' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'edgeTools' | 'flanges' | 'bends' | 'flatPatterns' | 'unfolds' | 'refolds' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
+	| 'edgeTools' | 'flanges' | 'tabSlots' | 'bends' | 'flatPatterns' | 'unfolds' | 'refolds' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'showToolset' | 'sketchFeatureIndex'
 	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
@@ -71,6 +71,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
 		if (this.workspace.tool === 'bend') return this.workspace.bends.feature?.id;
 		if (this.workspace.tool === 'flange' || this.workspace.tool === 'hem') return this.workspace.flanges.feature?.id;
+		if (this.workspace.tool === 'tabSlot') return this.workspace.tabSlots.feature?.id;
 		if (this.workspace.tool === 'flatPattern') return this.workspace.flatPatterns.feature?.id;
 		if (this.workspace.tool === 'unfold') return this.workspace.unfolds.feature?.id;
 		if (this.workspace.tool === 'refold') return this.workspace.refolds.feature?.id;
@@ -112,6 +113,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'bend') return this.workspace.tool === 'bend' && this.workspace.bends.feature === feature;
 		if (feature.kind === 'flange' || feature.kind === 'hem') return this.workspace.tool === feature.kind && this.workspace.flanges.feature === feature;
+		if (feature.kind === 'tab_slot') return this.workspace.tool === 'tabSlot' && this.workspace.tabSlots.feature === feature;
 		if (feature.kind === 'flat_pattern') return this.workspace.tool === 'flatPattern' && this.workspace.flatPatterns.feature === feature;
 		if (feature.kind === 'unfold') return this.workspace.tool === 'unfold' && this.workspace.unfolds.feature === feature;
 		if (feature.kind === 'refold') return this.workspace.tool === 'refold' && this.workspace.refolds.feature === feature;
@@ -171,6 +173,8 @@ export class FeatureEditingController {
 			this.workspace.edgeTools.beginFillet(feature);
 		} else if (feature.kind === 'flange' || feature.kind === 'hem') {
 			this.workspace.flanges.editFeature(feature);
+		} else if (feature.kind === 'tab_slot') {
+			this.workspace.tabSlots.begin(feature);
 		} else if (feature.kind === 'bend') {
 			this.workspace.bends.begin(feature);
 		} else if (feature.kind === 'flat_pattern') {
