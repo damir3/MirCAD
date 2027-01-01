@@ -6,6 +6,7 @@ mod axes;
 mod boundary_fill;
 mod cells;
 mod combine;
+mod cross_slot;
 mod emboss;
 mod emboss_faces;
 mod extend;
@@ -53,6 +54,7 @@ use crate::split_body::MISSING_SPLIT_TOOL;
 use crate::thread::{MISSING_THREAD_REFERENCE, ThreadStep};
 
 use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
+use cross_slot::CrossSlotsMade;
 use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
 use flat_pattern::MISSING_FLAT_FACE;
@@ -117,6 +119,8 @@ pub struct Part {
     pub(crate) flat_patterns: HashMap<BodyId, FlatPattern>,
     /// What each Tab & Slot made, by its id.
     pub(crate) tab_slots: HashMap<u32, TabSlotMade>,
+    /// What each Cross Slots made, by its id.
+    pub(crate) cross_slots: HashMap<u32, CrossSlotsMade>,
     /// The sheets laid flat and not folded back yet, in the order they were.
     open_sheets: Vec<OpenSheet>,
     /// Why a Flat Pattern, Unfold or Refold preview has no body.
@@ -383,6 +387,11 @@ impl Part {
                     self.lost_edges.push((step.id, missing, total));
                 }
                 self.take_tab_slot(step.id, made);
+                return Ok(());
+            }
+            Step::CrossSlot(step) => {
+                let (bodies, made) = self.cross_slot(&step)?;
+                self.take_cross_slots(step.id, bodies, made);
                 return Ok(());
             }
             Step::Bend(step) => self.bend(&step)?.0,

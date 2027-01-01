@@ -334,7 +334,7 @@ export function resolveFeatureHoverGeometry(
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 					: feature.kind === 'align'
 						? (feature.createCopy ? [feature.id] : feature.bodies)
-					: feature.kind === 'scale' || feature.kind === 'split_body'
+					: feature.kind === 'scale' || feature.kind === 'split_body' || feature.kind === 'cross_slot'
 						? feature.bodies
 						: feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'
 								|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'

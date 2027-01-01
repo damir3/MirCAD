@@ -71,14 +71,19 @@ export function createGizmoPill() {
 			shown = undefined;
 		},
 		place: () => shown,
-		/** Moves this pill up or down off another one that it would cover. */
-		keepOff(other: { place: () => typeof shown }): void {
-			const fixed = other.place();
-			if (!shown || !fixed) return;
-			const minX = (pillSize(shown.label).w + pillSize(fixed.label).w) / 2 + 4;
+		/** Moves this pill up or down off those of the others that it would cover. */
+		keepOff(...others: { place: () => typeof shown }[]): void {
 			const minY = PILL_HEIGHT + 4;
-			const dy = shown.y - fixed.y;
-			if (Math.abs(shown.x - fixed.x) < minX && Math.abs(dy) < minY) show(shown.label, shown.x, fixed.y + (dy >= 0 ? minY : -minY), shown.active);
+			let way: 1 | -1 | undefined;
+			// Off one of them it may come to lie on the next, so it goes on the same way.
+			for (let left = others.length; shown && left; left--) {
+				const { x, y, label, active } = shown;
+				const fixed = others.map(other => other.place()).find(other => other
+					&& Math.abs(x - other.x) < (pillSize(label).w + pillSize(other.label).w) / 2 + 4 && Math.abs(y - other.y) < minY - 0.01);
+				if (!fixed) return;
+				way ??= y >= fixed.y ? 1 : -1;
+				show(label, x, fixed.y + way * minY, active);
+			}
 		},
 	};
 }

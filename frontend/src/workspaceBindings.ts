@@ -27,6 +27,7 @@ import type { BodyMaterialController } from './bodyMaterialController';
 import type { EdgeToolController } from './edgeToolController';
 import type { BendController } from './bendController';
 import type { FlangeController } from './flangeController';
+import type { CrossSlotController } from './crossSlotController';
 import type { TabSlotController } from './tabSlotController';
 import type { FlatPatternController } from './flatPatternController';
 import type { NestController } from './nestController';
@@ -98,6 +99,7 @@ export interface WorkspaceBindings {
 	readonly edgeTools: EdgeToolController;
 	readonly flanges: FlangeController;
 	readonly tabSlots: TabSlotController;
+	readonly crossSlots: CrossSlotController;
 	readonly bends: BendController;
 	readonly flatPatterns: FlatPatternController;
 	readonly nests: NestController;
@@ -251,7 +253,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sheetRule' | 'flange' | 'hem' | 'tabSlot' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference' | 'analysis' | 'compare' | 'reference';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sheetRule' | 'flange' | 'hem' | 'tabSlot' | 'crossSlot' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference' | 'analysis' | 'compare' | 'reference';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

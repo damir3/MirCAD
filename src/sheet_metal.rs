@@ -6,6 +6,7 @@
 //! kept on its neutral layer, `K` of the thickness out from the inner side.
 
 pub(crate) mod bend;
+pub(crate) mod cross_slot;
 pub(crate) mod flange;
 mod reader;
 mod recognize;
@@ -14,6 +15,7 @@ mod section;
 #[cfg(test)]
 mod shapes;
 mod sites;
+mod tab_shape;
 pub(crate) mod tab_slot;
 #[cfg(test)]
 mod tests;

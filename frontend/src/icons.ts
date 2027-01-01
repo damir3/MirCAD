@@ -1,5 +1,5 @@
 import type { ConstructionMode } from './construction';
-import type { PatchContinuity, PatternObjectType } from './modelProtocol';
+import type { PatchContinuity, PatternObjectType, SlotReliefShape, TabCornerShape } from './modelProtocol';
 import type { BoreType, CoilSection, GearType } from './primitives';
 import type { ReliefShape, SheetCorner } from './sheetRule';
 import type { AxisPickSource } from './viewport';
@@ -233,9 +233,22 @@ import hemPositionInside from './assets/icons/hem-position-inside.svg?raw';
 import hemPositionOutside from './assets/icons/hem-position-outside.svg?raw';
 import hemPositionAdjacent from './assets/icons/hem-position-adjacent.svg?raw';
 import tabSlot from './assets/icons/tab-slot.svg?raw';
+import crossSlot from './assets/icons/cross-slot.svg?raw';
+import crossSlotAbove from './assets/icons/cross-slot-above.svg?raw';
+import crossSlotBelow from './assets/icons/cross-slot-below.svg?raw';
+import tabSlotLayoutTabs from './assets/icons/tab-slot-layout-tabs.svg?raw';
+import tabSlotLayoutFingers from './assets/icons/tab-slot-layout-fingers.svg?raw';
+import tabSlotEndsGaps from './assets/icons/tab-slot-ends-gaps.svg?raw';
+import tabSlotEndsFingers from './assets/icons/tab-slot-ends-fingers.svg?raw';
 import tabSlotBoth from './assets/icons/tab-slot-both.svg?raw';
 import tabSlotTabs from './assets/icons/tab-slot-tabs.svg?raw';
 import tabSlotSlots from './assets/icons/tab-slot-slots.svg?raw';
+import tabSlotCornersNone from './assets/icons/tab-slot-corners-none.svg?raw';
+import tabSlotCornersChamfer from './assets/icons/tab-slot-corners-chamfer.svg?raw';
+import tabSlotCornersFillet from './assets/icons/tab-slot-corners-fillet.svg?raw';
+import tabSlotReliefNone from './assets/icons/tab-slot-relief-none.svg?raw';
+import tabSlotReliefDogbone from './assets/icons/tab-slot-relief-dogbone.svg?raw';
+import tabSlotReliefRounded from './assets/icons/tab-slot-relief-rounded.svg?raw';
 import bend from './assets/icons/bend.svg?raw';
 import bendLineStart from './assets/icons/bend-line-start.svg?raw';
 import bendLineCenter from './assets/icons/bend-line-center.svg?raw';
@@ -411,6 +424,14 @@ export const cornerReliefIcons: Record<ReliefShape, string> = {
 	none: sheetCornerReliefNone, round: sheetCornerReliefRound, square: sheetCornerReliefSquare,
 };
 
+export const tabCornerIcons: Record<TabCornerShape, string> = {
+	none: tabSlotCornersNone, chamfer: tabSlotCornersChamfer, fillet: tabSlotCornersFillet,
+};
+
+export const slotReliefIcons: Record<SlotReliefShape, string> = {
+	none: tabSlotReliefNone, dogbone: tabSlotReliefDogbone, rounded: tabSlotReliefRounded,
+};
+
 export const bendReliefIcons: Record<ReliefShape, string> = {
 	none: sheetBendReliefNone, round: sheetBendReliefRound, square: sheetBendReliefSquare,
 };
@@ -458,6 +479,13 @@ export const mircadIcons = {
 	tabSlotBoth,
 	tabSlotTabs,
 	tabSlotSlots,
+	tabSlotLayoutTabs,
+	tabSlotLayoutFingers,
+	tabSlotEndsGaps,
+	tabSlotEndsFingers,
+	crossSlot,
+	crossSlotAbove,
+	crossSlotBelow,
 	bend,
 	bendLineStart,
 	bendLineCenter,

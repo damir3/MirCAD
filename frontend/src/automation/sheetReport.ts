@@ -1,5 +1,5 @@
 import { bendRows, flatSize } from '../bendTable';
-import type { FlatPattern, TabSlotMade } from '../modelProtocol';
+import type { CrossSlotMade, FlatPattern, TabSlotMade } from '../modelProtocol';
 import { nestOutdated } from '../nestSketch';
 import type { DocumentMaterial } from '../materials';
 import { nestTurns, type NestLayout } from '../nesting';
@@ -83,8 +83,20 @@ export function flatPatternReport(id: number, name: string, flat: FlatPattern, m
 export function tabSlotReport(id: number, name: string, { joints, warnings }: TabSlotMade): Fields {
 	return {
 		id, name,
-		edges: joints.map(({ wall, start, count, width, length, slot, gap }) => (
-			{ start: start.map(round), wall: wall.body, count, width: round(width), length: round(length), slot: slot.map(round), gap: round(gap) })),
+		edges: joints.map(({ wall, start, count, width, length, slot, gap, angle }) => (
+			{ start: start.map(round), wall: wall.body, count, width: round(width), length: round(length), slot: slot.map(round), gap: round(gap), angle: round(angle) })),
+		...(warnings.length ? { warnings } : {}),
+	};
+}
+
+/** What Cross Slots made, as an agent reads it: a row for each crossing. */
+export function crossSlotReport(id: number, name: string, { crossings, warnings }: CrossSlotMade): Fields {
+	return {
+		id, name,
+		crossings: crossings.map(({ bodies, middle, line, angle, slots }) => ({
+			middle: middle.map(round), direction: line.map(round), angle: round(angle),
+			slots: slots.map(([width, depth], index) => ({ body: bodies[index], from: index ? 'below' : 'above', width: round(width), depth: round(depth) })),
+		})),
 		...(warnings.length ? { warnings } : {}),
 	};
 }

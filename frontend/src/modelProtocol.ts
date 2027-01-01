@@ -1246,6 +1246,40 @@ export interface FlangeStep {
 export type TabSlotMake = 'both' | 'tabs' | 'slots';
 export const isTabSlotMake = (value: unknown): value is TabSlotMake => value === 'both' || value === 'tabs' || value === 'slots';
 
+/** How tabs are spread over an edge: with room between them, or as fingers, with gaps as wide as they are. */
+export type TabLayout = 'tabs' | 'fingers';
+export const isTabLayout = (value: unknown): value is TabLayout => value === 'tabs' || value === 'fingers';
+/** What is at both ends of an edge with fingers. */
+export type FingerEnds = 'gaps' | 'fingers';
+export const isFingerEnds = (value: unknown): value is FingerEnds => value === 'gaps' || value === 'fingers';
+/** Into how many fingers and gaps of one width so many fingers divide an edge. */
+export const fingerParts = (count: number, ends: FingerEnds): number => 2 * count + (ends === 'gaps' ? 1 : -1);
+
+/** The two corners at the tip of a tab: as they are, cut off or round. */
+export type TabCornerShape = 'none' | 'chamfer' | 'fillet';
+export interface TabCorners {
+	shape: TabCornerShape;
+	/** The distance of a chamfer, or the radius of a fillet. */
+	size: number;
+}
+export const isTabCornerShape = (value: unknown): value is TabCornerShape => value === 'none' || value === 'chamfer' || value === 'fillet';
+export const defaultTabCorners = (): TabCorners => ({ shape: 'none', size: 1 });
+
+/**
+ * What a milling cutter, which is round, takes from the corners of a slot so that a tab goes in: nothing, a
+ * circle in each corner, or round ends that make the slot longer.
+ */
+export type SlotReliefShape = 'none' | 'dogbone' | 'rounded';
+export interface SlotRelief {
+	shape: SlotReliefShape;
+	/** The diameter of the cutter. */
+	cutter: number;
+}
+export const isSlotReliefShape = (value: unknown): value is SlotReliefShape => value === 'none' || value === 'dogbone' || value === 'rounded';
+/** How far the cutter goes past the ends of a slot. */
+export const cutterReach = ({ shape, cutter }: SlotRelief): number => shape === 'none' ? 0 : shape === 'rounded' ? cutter / 2 : cutter / 2 * (1 - Math.SQRT1_2);
+export const defaultSlotRelief = (): SlotRelief => ({ shape: 'none', cutter: 2 });
+
 /** A straight edge of a sheet, and the face of the wall its tabs go through. */
 export interface TabJoint {
 	edge: EdgePick;
@@ -1259,9 +1293,11 @@ export interface TabSlotStep {
 	/** Without a wall, the nearest one that the edge faces is taken. */
 	joints: { edge: EdgePick; wall: FacePick | null }[];
 	make: TabSlotMake;
+	layout: TabLayout;
+	ends: FingerEnds;
 	/** On each edge, or `null` for as many as suit its length. */
 	count: number | null;
-	/** Of a tab, or `null` for what suits the thickness and the length of the edge. */
+	/** Of a tab, or `null` for what suits the thickness and the length of the edge. Fingers are as wide as their number makes them. */
 	width: number | null;
 	/** How far the tabs stay from the ends of each edge. */
 	offsets: [number, number];
@@ -1269,6 +1305,8 @@ export interface TabSlotStep {
 	protrusion: number;
 	/** Between a tab and its slot, on each side. */
 	clearance: number;
+	tabCorners: TabCorners;
+	slotRelief: SlotRelief;
 }
 
 export const maxTabs = 200;
@@ -1282,14 +1320,48 @@ export interface TabSlotMade {
 		wall: FacePick;
 		/** The end of the edge that the first offset is from. */
 		start: Point3;
+		/** How long the edge is, and the ways along it from there and out of the sheet. */
+		edge: number;
+		along: Point3;
+		out: Point3;
 		count: number;
 		width: number;
 		/** How far the tabs come out of the edge. */
 		length: number;
-		/** Along the edge and across it. */
+		/** Along the edge and across it, on the wall. */
 		slot: [number, number];
-		/** From the edge to the wall. */
+		/** From the narrow side of the sheet to the wall, where it is closest. */
 		gap: number;
+		/** Between the sheet and the wall, in degrees: 90 when they meet square. */
+		angle: number;
+	}[];
+	warnings: string[];
+}
+
+/** Sheets that cross, each slotted half way so that one goes into the other. The bodies keep their ids. */
+export interface CrossSlotStep {
+	kind: 'cross_slot';
+	id: number;
+	bodies: number[];
+	/** Cuts each sheet from its other side. The first is cut from above when this is off. */
+	flip: boolean;
+	/** Between a sheet and its slot, on each side. */
+	clearance: number;
+	slotRelief: SlotRelief;
+}
+
+/** What Cross Slots made, as its panel tells. */
+export interface CrossSlotMade {
+	crossings: {
+		/** The first is cut from above, as `line` goes, and the other one from below. */
+		bodies: [number, number];
+		/** Where the slots meet. */
+		middle: Point3;
+		line: Point3;
+		/** Between the sheets, in degrees, 90 at most. */
+		angle: number;
+		/** Of the slot in each of them: how wide it is, and how deep from the edge. */
+		slots: [[number, number], [number, number]];
 	}[];
 	warnings: string[];
 }
@@ -1758,6 +1830,7 @@ export type ModelStep =
 	| ContourFlangeStep
 	| FlangeStep
 	| TabSlotStep
+	| CrossSlotStep
 	| BendStep
 	| FlatPatternStep
 	| UnfoldStep
@@ -2223,6 +2296,7 @@ export type ModelRequest =
 	| { type: 'sheet-preview'; request: number; steps: ModelStep[]; step: SheetStep }
 	| { type: 'flange-preview'; request: number; steps: ModelStep[]; step: FlangeStep }
 	| { type: 'tab-slot-preview'; request: number; steps: ModelStep[]; step: TabSlotStep }
+	| { type: 'cross-slot-preview'; request: number; steps: ModelStep[]; step: CrossSlotStep }
 	| { type: 'bend-preview'; request: number; steps: ModelStep[]; step: BendStep }
 	| { type: 'flat-pattern-preview'; request: number; steps: ModelStep[]; step: FlatPatternStep }
 	| { type: 'unfold-preview'; request: number; steps: ModelStep[]; step: UnfoldStep | RefoldStep }
@@ -2278,7 +2352,7 @@ export type ModelResult =
 	| { type: 'body-records-error'; request: number; message: string }
 	/** As `build-progress`, for a part built apart from the active one. */
 	| { type: 'part-progress'; request: number; stage: BuildStage; done: number; total: number }
-	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; tabSlots: [number, TabSlotMade][]; failure?: string }
+	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; tabSlots: [number, TabSlotMade][]; crossSlots: [number, CrossSlotMade][]; failure?: string }
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
 	| { type: 'interference-error'; request: number; message: string }
@@ -2301,6 +2375,7 @@ export type ModelResult =
 	/** The pieces are those of a Trim and the cells those of a Boundary Fill, one for each body. */
 	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; cells?: FillCell[]; failure?: string }
 	| { type: 'flange-preview'; request: number; bodies?: EdgeToolPreviewBody[]; frame?: FlangeFrame; failure?: string }
+	| { type: 'cross-slot-preview'; request: number; bodies?: EdgeToolPreviewBody[]; made?: CrossSlotMade; failure?: string }
 	| { type: 'tab-slot-preview'; request: number; bodies?: EdgeToolPreviewBody[]; made?: TabSlotMade; failure?: string }
 	| { type: 'bend-preview'; request: number; body?: EdgeToolPreviewBody; frame?: FlangeFrame; failure?: string }
 	/** `faces` are those of the sheet that a failure is about. */
@@ -2331,7 +2406,7 @@ export type ModelResult =
 	| { type: 'surface-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
-	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; /** What each Tab & Slot made, by id. */ tabSlots: [number, TabSlotMade][]; failure?: string }
+	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; /** What each Tab & Slot made, by id. */ tabSlots: [number, TabSlotMade][]; /** And each Cross Slots. */ crossSlots: [number, CrossSlotMade][]; failure?: string }
 	/** How far a rebuild has come: with its operations, each body of an import as one, and then with the meshes. */
 	| { type: 'build-progress'; revision: number; stage: BuildStage; done: number; total: number }
 	| ({ type: 'exported'; revision: number; format: ExportFormat } & ExportedModel)

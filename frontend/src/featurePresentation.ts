@@ -11,7 +11,7 @@ import type { SheetRule } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'baseFlange' | 'contourFlange' | 'flange' | 'hem' | 'tabSlot' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'baseFlange' | 'contourFlange' | 'flange' | 'hem' | 'tabSlot' | 'crossSlot' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -191,7 +191,10 @@ export function describeFeature(
 	} else if (feature.kind === 'tab_slot') {
 		icon = 'tabSlot';
 		const made = { both: '', tabs: 'Tabs', slots: 'Slots' }[feature.make];
-		detail = [made, feature.joints.length === 1 ? '1 edge' : `${feature.joints.length} edges`].filter(Boolean).join(' · ');
+		detail = [made, feature.layout === 'fingers' ? 'Fingers' : '', feature.joints.length === 1 ? '1 edge' : `${feature.joints.length} edges`].filter(Boolean).join(' · ');
+	} else if (feature.kind === 'cross_slot') {
+		icon = 'crossSlot';
+		detail = `${feature.bodies.length} sheets`;
 	} else if (feature.kind === 'bend') {
 		icon = 'bend';
 		detail = `${context.number.format(feature.angle)}°`;

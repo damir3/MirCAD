@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'flanges' | 'tabSlots' | 'bends' | 'flatPatterns' | 'nests' | 'unfolds' | 'refolds' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis' | 'comparison'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'flanges' | 'tabSlots' | 'crossSlots' | 'bends' | 'flatPatterns' | 'nests' | 'unfolds' | 'refolds' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'references' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
@@ -111,6 +111,7 @@ export class WorkspaceRefreshController {
 				// Hem is Flange with less to choose, and has a button of its own.
 				{ ...tool('flange', this.workspace.flanges.toolButton, this.workspace.flanges.form), showPanel: this.workspace.tool === 'flange' || this.workspace.tool === 'hem' },
 				tool('tabSlot', this.workspace.tabSlots.toolButton, this.workspace.tabSlots.form),
+				tool('crossSlot', this.workspace.crossSlots.toolButton, this.workspace.crossSlots.form),
 				tool('bend', this.workspace.bends.toolButton, this.workspace.bends.form),
 				tool('unfold', this.workspace.unfolds.toolButton, this.workspace.unfolds.form),
 				tool('refold', this.workspace.refolds.toolButton, this.workspace.refolds.form),
@@ -201,6 +202,7 @@ export class WorkspaceRefreshController {
 							? this.workspace.scaleToolController.scaleEdit.bodies.map(body => ({ body }))
 						: aligning && this.workspace.alignToolController.alignEdit
 							? this.workspace.alignToolController.alignEdit.bodies.map(body => ({ body }))
+						: this.workspace.tool === 'crossSlot' ? this.workspace.crossSlots.bodies.map(body => ({ body }))
 						: this.workspace.sceneSelection;
 		this.workspace.view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? this.workspace.selectedRegions : undefined,
 			pickMode === 'select' ? this.workspace.selectedSketchLine : undefined);
@@ -220,6 +222,7 @@ export class WorkspaceRefreshController {
 		this.workspace.edgeTools.syncChamfer();
 		this.workspace.flanges.sync();
 		this.workspace.tabSlots.sync();
+		this.workspace.crossSlots.sync();
 		this.workspace.bends.sync();
 		this.workspace.flatPatterns.sync();
 		this.workspace.nests.sync();
@@ -276,6 +279,7 @@ export class WorkspaceRefreshController {
 			case 'flange':
 			case 'hem': return 'edge';
 			case 'tabSlot': return this.workspace.tabSlots.pickingWall ? 'tabWall' : 'edge';
+			case 'crossSlot': return 'crossSheets';
 			case 'bend': return 'sweepPath';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
 			case 'refold': return 'refold';

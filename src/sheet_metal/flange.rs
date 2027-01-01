@@ -115,6 +115,7 @@ pub struct FlangeSizes {
 }
 
 /// An edge of the sheet that gets a wall.
+#[derive(Clone)]
 pub(crate) struct Site {
     /// The start of the edge, on the side of the sheet the wall turns to.
     pub origin: Vec3,
@@ -658,11 +659,11 @@ impl Section {
     }
 }
 
-fn line(a: Vec2, b: Vec2) -> Seg2 {
+pub(super) fn line(a: Vec2, b: Vec2) -> Seg2 {
     Seg2::Line { a, b }
 }
 
-fn region(segs: Vec<Seg2>) -> Region2 {
+pub(super) fn region(segs: Vec<Seg2>) -> Region2 {
     Region2 {
         outer: Loop2 { segs },
         holes: Vec::new(),

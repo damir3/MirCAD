@@ -152,6 +152,8 @@
                 title="Bend" aria-label="Bend" aria-pressed="false" disabled></button>
               <button id="tab-slot-tool" class="tool-btn" type="button" data-icon="tabSlot"
                 title="Tab &amp; Slot" aria-label="Tab &amp; Slot" aria-pressed="false" disabled></button>
+              <button id="cross-slot-tool" class="tool-btn" type="button" data-icon="crossSlot"
+                title="Cross Slots" aria-label="Cross Slots" aria-pressed="false" disabled></button>
               <button id="unfold-tool" class="tool-btn" type="button" data-icon="unfold"
                 title="Unfold (U)" aria-label="Unfold" aria-keyshortcuts="U" aria-pressed="false" disabled></button>
               <button id="refold-tool" class="tool-btn" type="button" data-icon="refold"
@@ -1935,13 +1937,21 @@
                 <div id="tab-slot-make" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Make"></div>
               </div>
               <div class="inspector-param-row">
+                <span class="inspector-param-label">Layout</span>
+                <div id="tab-slot-layout" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Layout"></div>
+              </div>
+              <div id="tab-slot-ends-row" class="inspector-param-row">
+                <span class="inspector-param-label">Ends</span>
+                <div id="tab-slot-ends" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Ends"></div>
+              </div>
+              <div class="inspector-param-row">
                 <label class="inspector-param-label" for="tab-slot-count">Count</label>
                 <button id="tab-slot-count-rule" class="mircad-rule-link" type="button" aria-label="Count chosen for each edge" aria-pressed="false">Auto</button>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="tab-slot-count" class="mircad-field" type="number" min="1" max="200" step="1">
                 </span>
               </div>
-              <div class="inspector-param-row">
+              <div id="tab-slot-width-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="tab-slot-width">Width</label>
                 <button id="tab-slot-width-rule" class="mircad-rule-link" type="button" aria-label="Width chosen for each edge" aria-pressed="false">Auto</button>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1978,10 +1988,72 @@
                   <span>mm</span>
                 </span>
               </div>
+              <div id="tab-slot-corners-row" class="inspector-param-row">
+                <span class="inspector-param-label">Tab Corners</span>
+                <div id="tab-slot-corners" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Tab Corners"></div>
+              </div>
+              <div id="tab-slot-corner-size-row" class="inspector-param-row" title="The distance of the chamfer, or the radius of the fillet">
+                <label class="inspector-param-label" for="tab-slot-corner-size">Corner Size</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-corner-size" class="mircad-field" type="number" min="0.001" step="any" value="1">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div id="tab-slot-relief-row" class="inspector-param-row">
+                <span class="inspector-param-label">Slot Corners</span>
+                <div id="tab-slot-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Slot Corners"></div>
+              </div>
+              <div id="tab-slot-cutter-row" class="inspector-param-row" title="Of the milling cutter that the slots are cut with">
+                <label class="inspector-param-label" for="tab-slot-cutter">Cutter Diameter</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="tab-slot-cutter" class="mircad-field" type="number" min="0.001" step="any" value="2">
+                  <span>mm</span>
+                </span>
+              </div>
               <p id="tab-slot-summary" class="tab-slot-summary" hidden></p>
               <p id="tab-slot-warnings" class="flat-pattern-warnings" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="tab-slot-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
+            <form id="cross-slot-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="crossSlot"></span>Cross Slots</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Sheets</span>
+                <span class="mircad-profile-picker">
+                  <span id="cross-slot-status" class="mircad-profile-status empty" aria-live="polite">Select in 3D</span>
+                  <button id="cross-slot-clear" class="mircad-clear-btn" type="button"
+                    title="Clear sheets" aria-label="Clear sheets" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row" title="The sheets that cross it are cut from the other side">
+                <span class="inspector-param-label">First Sheet</span>
+                <div id="cross-slot-side" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="First Sheet"></div>
+              </div>
+              <div class="inspector-param-row" title="Between a sheet and its slot, on each side">
+                <label class="inspector-param-label" for="cross-slot-clearance">Clearance</label>
+                <button id="cross-slot-clearance-rule" class="mircad-rule-link" type="button" aria-label="Clearance from the rule" aria-pressed="false">Rule</button>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cross-slot-clearance" class="mircad-field" type="number" min="0" step="any" value="0.1" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div id="cross-slot-relief-row" class="inspector-param-row">
+                <span class="inspector-param-label">Slot Corners</span>
+                <div id="cross-slot-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Slot Corners"></div>
+              </div>
+              <div id="cross-slot-cutter-row" class="inspector-param-row" title="Of the milling cutter that the slots are cut with">
+                <label class="inspector-param-label" for="cross-slot-cutter">Cutter Diameter</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cross-slot-cutter" class="mircad-field" type="number" min="0.001" step="any" value="2">
+                  <span>mm</span>
+                </span>
+              </div>
+              <p id="cross-slot-summary" class="tab-slot-summary" hidden></p>
+              <p id="cross-slot-warnings" class="flat-pattern-warnings" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="cross-slot-ok" class="btn-header primary" type="submit" disabled>OK</button>
                 <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
             </form>

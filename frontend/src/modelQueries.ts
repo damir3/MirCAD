@@ -2,7 +2,7 @@ import type { Model } from '../../web/pkg/mircad_kernel.js';
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { faceIndices } from './modelInputs';
-import { sameEdge, type BodySummary, type FillCell, type ModelStep, type PointSource, type PointSourceResult, type SeamReport, type SheetPiece, type SheetPieceStep, type TabSlotMade, type TabSlotStep, type TrimPiece } from './modelProtocol';
+import { sameEdge, type BodySummary, type FillCell, type ModelStep, type PointSource, type PointSourceResult, type SeamReport, type SheetPiece, type SheetPieceStep, type CrossSlotMade, type TabSlotMade, type TabSlotStep, type TrimPiece } from './modelProtocol';
 import { edgePathCurve } from './pathCurve';
 import { readMesh } from './readMesh';
 import { snapFrame } from './snapFrames';
@@ -91,6 +91,14 @@ export function tabSlotMade(part: Model, step: TabSlotStep): TabSlotMade {
 export function readTabSlots(part: Model, steps: readonly ModelStep[]): [number, TabSlotMade][] {
 	return steps.flatMap(({ kind, id }): [number, TabSlotMade][] => {
 		const made = kind === 'tab_slot' ? JSON.parse(part.tab_slot(id)) as TabSlotMade | null : null;
+		return made ? [[id, made]] : [];
+	});
+}
+
+/** What each Cross Slots of a model made, by id. */
+export function readCrossSlots(part: Model, steps: readonly ModelStep[]): [number, CrossSlotMade][] {
+	return steps.flatMap(({ kind, id }): [number, CrossSlotMade][] => {
+		const made = kind === 'cross_slot' ? JSON.parse(part.cross_slot(id)) as CrossSlotMade | null : null;
 		return made ? [[id, made]] : [];
 	});
 }

@@ -4,7 +4,7 @@ import { projectBodyName } from '../featureParameters';
 import { partBodyMaterials } from '../bodySources';
 import type { PartRecord } from '../mircadDocument';
 import type { SettledAssembly } from '../jointEvaluation';
-import type { DisplayBody, FlatPattern, TabSlotMade } from '../modelProtocol';
+import type { DisplayBody, CrossSlotMade, FlatPattern, TabSlotMade } from '../modelProtocol';
 import { parameterGraph } from '../parameters';
 import type { TimelineMarker } from '../partBuildService';
 import type { Feature, Project } from '../project';
@@ -13,7 +13,7 @@ import { readableFeature } from './featureEdit';
 import { inputKind } from './featureInputs';
 import { bodyBounds, boundsReport, seams } from './geometryQuery';
 import { AgentError, type DocumentSection } from './protocol';
-import { flatPatternReport, isOutdated, nestSettings, sheetRuleReport, tabSlotReport } from './sheetReport';
+import { crossSlotReport, flatPatternReport, isOutdated, nestSettings, sheetRuleReport, tabSlotReport } from './sheetReport';
 import { sketchView } from './sketchView';
 
 export interface PartSource {
@@ -40,6 +40,8 @@ export interface PartGeometry {
 	flats?: ReadonlyMap<number, FlatPattern>;
 	/** What each Tab & Slot made, by id. */
 	tabSlots?: ReadonlyMap<number, TabSlotMade>;
+	/** What each Cross Slots made, by id. */
+	crossSlots?: ReadonlyMap<number, CrossSlotMade>;
 	/** Where the build stopped. */
 	failure?: string;
 	/** What is wrong with operations and sketches, by id. */
@@ -113,9 +115,13 @@ function details({ project }: PartSource, ids: readonly number[]) {
 	});
 }
 
-function bodies(part: PartSource, { bodies: shown, flats, tabSlots, failure }: PartGeometry, featureName: DocumentSource['featureName']) {
+function bodies(part: PartSource, { bodies: shown, flats, tabSlots, crossSlots, failure }: PartGeometry, featureName: DocumentSource['featureName']) {
 	const name = bodyNames(part, shown);
 	const materials = partBodyMaterials(part.project);
+	const operation = (id: number) => {
+		const index = part.project.features.findIndex(feature => feature.id === id);
+		return featureName(part.project.features[index], index);
+	};
 	return {
 		bodies: shown.map(body => ({
 			id: body.id, name: name(body.id), kind: body.kind,
@@ -125,10 +131,8 @@ function bodies(part: PartSource, { bodies: shown, flats, tabSlots, failure }: P
 			...(part.hiddenBodies?.has(body.id) ? { hidden: true } : {}),
 		})),
 		...(flats?.size ? { flatPatterns: [...flats].map(([id, flat]) => flatPatternReport(id, name(id), flat, materials)) } : {}),
-		...(tabSlots?.size ? { tabSlots: [...tabSlots].map(([id, made]) => {
-			const index = part.project.features.findIndex(feature => feature.id === id);
-			return tabSlotReport(id, featureName(part.project.features[index], index), made);
-		}) } : {}),
+		...(tabSlots?.size ? { tabSlots: [...tabSlots].map(([id, made]) => tabSlotReport(id, operation(id), made)) } : {}),
+		...(crossSlots?.size ? { crossSlots: [...crossSlots].map(([id, made]) => crossSlotReport(id, operation(id), made)) } : {}),
 		...(failure ? { buildFailure: failure } : {}),
 	};
 }

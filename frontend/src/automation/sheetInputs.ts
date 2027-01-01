@@ -1,4 +1,4 @@
-import { defaultHemAngle, maxTabs, sameEdgePick, type EdgePick } from '../modelProtocol';
+import { defaultHemAngle, defaultSlotRelief, defaultTabCorners, maxTabs, sameEdgePick, type EdgePick } from '../modelProtocol';
 import type { TabSlotDraft } from '../project';
 import { defaultSheetRule, type Relief } from '../sheetRule';
 import { pick, without, type OperationInput } from './operationInput';
@@ -14,14 +14,25 @@ const shared = {
 const sheetFace = `The flat face that stays where it is: one ref of find_geometry, or the one nearest to a point: { "body": 1, "near": [50, 30, 0] }. A direction alone often fits small faces at the corners too.`;
 const wallEdges = `Straight edges of a large flat face of the sheet: ${pick}. The side matters, as an edge of the top face is another one than that of the bottom face below it. { "face": { "body": 1, "normal": "Z" }, "type": "line" } takes all straight edges around the top face, those of holes too.`;
 
-/** A relief, with the size it had or a usual one when only its shape is given. */
+/** A relief. One that was the rule's gets a usual size when only its shape is given; of another, what is left out stays. */
 function relief(input: Fields, key: 'cornerRelief' | 'bendRelief', current: Fields): Fields {
 	const value = input[key];
 	if (value === undefined || value === null) return {};
 	if (!isFields(value)) throw new Error(`${key} is { "shape": "none", "round" or "square", "size": 2 }, or null for the rule's.`);
 	onlyFields(value, ['shape', 'size'], key);
-	const before = (current[key] ?? defaultSheetRule()[key]) as Relief;
+	if (isFields(current[key])) return { [key]: value };
+	const before: Relief = defaultSheetRule()[key];
 	return { [key]: { shape: value.shape ?? before.shape, size: value.size ?? before.size } };
+}
+
+/** The corners of tabs or slots. What is left out stays, and `null` leaves them sharp. */
+function shape(input: Fields, key: 'tabCorners' | 'slotRelief', size: 'size' | 'cutter'): Fields {
+	const value = input[key];
+	if (value === undefined) return {};
+	if (value === null) return { [key]: { shape: 'none' } };
+	if (!isFields(value)) throw new Error(`${key} is { "shape", "${size}" }, or null for sharp corners.`);
+	onlyFields(value, ['shape', size], key);
+	return { [key]: value };
 }
 
 const edges = async (input: Fields, refs: References): Promise<Fields> => input.edges === undefined ? {} : { edges: await refs.edges(input.edges) };
@@ -154,23 +165,30 @@ export const sheetInputs: Record<string, OperationInput> = {
 			edges: `Edges where a large flat face of the sheet meets the narrow side that faces the wall: ${pick}. One edge for each side of the sheet, as both edges of a narrow side stand for the same tabs.`,
 			wall: 'The flat face that the tabs go through, one for all of the edges: a ref of find_geometry or a filter. The nearest face that an edge faces when left out or null.',
 			make: 'both (default), tabs for the tabs alone, or slots for the slots alone.',
-			count: `How many tabs on each edge, up to ${maxTabs}. When left out or null, one for about every 15 thicknesses.`,
-			width: 'Of a tab along the edge. When left out or null, up to 5 thicknesses.',
+			layout: 'tabs (default), with room between them, or fingers over all of the edge, with gaps as wide as the fingers, as in a box joint.',
+			ends: 'With fingers, what is at both ends of the edge: gaps (default) or fingers. Sheets that meet at a corner get one of each.',
+			count: `How many tabs on each edge, up to ${maxTabs}. When left out or null, one for about every 15 thicknesses, or fingers about 5 thicknesses wide.`,
+			width: 'Of a tab along the edge. When left out or null, up to 5 thicknesses. Not for fingers, which get theirs from their number.',
 			offsets: '[start, end]: lengths at the ends of each edge that stay free of tabs; [0, 0] by default. The answer gives the start of each edge.',
-			protrusion: 'How far the tabs come out at the far side of the wall: 0 (default) is flush, less than 0 leaves them inside.',
-			clearance: `Between a tab and its slot, on every side. ${fromRule}`,
+			protrusion: 'How far the tabs come out at the far side of the wall: 0 (default) is flush, less than 0 leaves them inside. The tip of a tab that leans is flush with one of its edges.',
+			clearance: `Between a tab and its slot, on every side, measured along the wall. ${fromRule}`,
+			tabCorners: 'The two corners at the tip of a tab, to put it in with ease: { "shape": "none" (default), "chamfer" or "fillet", "size": 1 }. size is the distance of the chamfer or the radius of the fillet, up to half of the width and the whole length of the tab.',
+			slotRelief: 'For slots cut with a milling cutter, which leaves corners round: { "shape": "none" (default, for a laser), "dogbone" or "rounded", "cutter": 2 }. cutter is its diameter, no more than the slot is wide. dogbone cuts a circle into each corner. rounded makes the slot longer by half of the cutter at each end, and round there.',
 		},
 		needed: [['edges']],
-		notes: 'The sheet has to stand square to the wall, touch it or stay a little off it, and not run into it. Make bends first: an edge with tabs is no longer one edge for a flange. Walls of one body need a clearance. '
-			+ 'The answer has the tabs, slots and warnings under tabSlots. In the timeline, joints holds the edges with their walls.',
+		notes: 'The sheet has to touch the wall or stay a little off it, and not run into it. It may lean, down to 30° between the two: the slots then get wider by themselves, as sheets are cut square to their faces. Its edge has to run along the wall. Make bends first: an edge with tabs is no longer one edge for a flange. Walls of one body need a clearance. '
+			+ 'The answer has the tabs, slots, angles and warnings under tabSlots. In the timeline, joints holds the edges with their walls.',
 		example: [
 			...plate, { op: 'add_sketch', as: 'rib', plane: { axis: 'XZ', offset: 30 }, geometry: [{ rect: { from: [20, 2], to: [80, 42] } }] },
 			{ op: 'add_feature', as: 'shelf', kind: 'base_flange', profile: { sketch: '$rib' } },
 			{ op: 'add_feature', kind: 'tab_slot', edges: { body: '$shelf', near: [50, 30, 2] } },
 		],
-		base: () => ({ joints: [], make: 'both', count: null, width: null, offsets: [0, 0], protrusion: 0, clearance: null }),
+		base: () => ({ joints: [], make: 'both', layout: 'tabs', ends: 'gaps', count: null, width: null, offsets: [0, 0], protrusion: 0, clearance: null, tabCorners: defaultTabCorners(), slotRelief: defaultSlotRelief() }),
 		translate: async (input, refs, current) => {
-			const change = without(input, 'edges', 'wall');
+			const fingers = (input.layout ?? current.layout) === 'fingers';
+			if (fingers && input.width !== undefined && input.width !== null) throw new Error('Fingers have no width of their own: it follows from count and the length of the edge. Leave width out, or set layout to "tabs".');
+			if (!fingers && input.ends === 'fingers') throw new Error('ends is for fingers: set layout to "fingers" too.');
+			const change = { ...without(input, 'edges', 'wall'), ...shape(input, 'tabCorners', 'size'), ...shape(input, 'slotRelief', 'cutter') };
 			if (input.edges === undefined && input.wall === undefined) return change;
 			const before = current.joints as TabSlotDraft['joints'];
 			const edges: EdgePick[] = input.edges === undefined ? before.map(({ edge }) => edge) : await refs.edges(input.edges);
@@ -179,6 +197,29 @@ export const sheetInputs: Record<string, OperationInput> = {
 			const kept = (edge: EdgePick) => input.wall === undefined ? before.find(joint => sameEdgePick(joint.edge, edge))?.wall ?? null : wall;
 			return { ...change, joints: edges.map(edge => ({ edge, wall: kept(edge) })) };
 		},
+	},
+	cross_slot: {
+		summary: 'Sheet metal: slots half way into sheets that run through each other, so that they slide together, as the dividers of a box or the ribs of a grid do.',
+		fields: {
+			bodies: 'Ids of two or more sheets. All crossings between them get slots: for a grid give all of its sheets at once.',
+			flip: 'The first sheet, and all that stand like it, is cut from above and those that cross it from below. true swaps them. The answer gives the direction that counts as up.',
+			clearance: `Between a sheet and its slot, on each side. ${fromRule}`,
+			slotRelief: 'For slots cut with a milling cutter: as for tab_slot.',
+		},
+		needed: [['bodies']],
+		notes: 'Make the sheets run through each other first, as flat plates where they cross and at 30° or more to each other. Away from 90° the slots get wider by themselves. Each needs to be a body of its own. For a T, where one sheet ends at the other, use tab_slot. '
+			+ 'The answer has the crossings with their angles, slots and warnings under crossSlots.',
+		example: [
+			{ op: 'add_sketch', as: 'long', plane: 'XZ', geometry: [{ rect: { from: [0, 0], to: [100, 40] } }] },
+			{ op: 'add_feature', as: 'first', kind: 'base_flange', profile: { sketch: '$long' } },
+			{ op: 'add_sketch', as: 'short', plane: { axis: 'YZ', offset: 50 }, geometry: [{ rect: { from: [-40, 0], to: [40, 40] } }] },
+			{ op: 'add_feature', as: 'second', kind: 'base_flange', profile: { sketch: '$short' } },
+			{ op: 'add_feature', kind: 'cross_slot', bodies: ['$first', '$second'] },
+		],
+		base: () => ({ bodies: [], flip: false, clearance: null, slotRelief: defaultSlotRelief() }),
+		translate: async (input, refs) => ({
+			...input, ...shape(input, 'slotRelief', 'cutter'), ...(input.bodies === undefined ? {} : { bodies: await refs.bodies(input.bodies) }),
+		}),
 	},
 	unfold: {
 		summary: 'Sheet metal: lays bends of a sheet flat where it stands, to cut across them. refold bends it back with the cuts.',
@@ -223,10 +264,10 @@ export const sheetGuide = {
 	summary: 'Parts bent of sheet: a rule with thickness and bend radius, walls and bends, flat patterns with bend tables, and parts laid out on a sheet, as DXF.',
 	steps: [
 		'Set the rule first: { "op": "set_sheet_rule", "material": "steel", "thickness": 1.5, "radius": 2 }. Every operation takes its values from there, so that one change of the rule changes the whole part.',
-		'Start the sheet with base_flange, a flat plate, or contour_flange, a section bent along lines. Add walls with flange, folded edges with hem, and folds along a line with bend. Join sheets that meet square with tab_slot, after the bends.',
+		'Start the sheet with base_flange, a flat plate, or contour_flange, a section bent along lines. Add walls with flange, folded edges with hem, and folds along a line with bend. Join sheets that meet with tab_slot, after the bends, and sheets that run through each other with cross_slot.',
 		'Cut holes with hole or an extrusion with operation "cut". A sketch on a wall has axes of its own: give its points as [x, y, z] of the part. Compare the volume after a cut, as one that misses the sheet is no error. To cut across a bend, unfold the sheet, cut, and refold it.',
 		'Keep one thickness throughout: shell, pull, thicken and the like make a body that cannot be laid flat.',
-		'Add flat_pattern. The answer has its size, the bends and warnings: tell the user about the warnings, also those of tab_slot. A DXF has the outline on the layer OUTLINE and the bend lines on BEND_UP and BEND_DOWN.',
+		'Add flat_pattern. The answer has its size, the bends and warnings: tell the user about the warnings, also those of tab_slot and cross_slot. A DXF has the outline on the layer OUTLINE and the bend lines on BEND_UP and BEND_DOWN.',
 		'To cut several parts from one sheet, add_nest lays flat patterns out on it.',
 	],
 	set_sheet_rule: {

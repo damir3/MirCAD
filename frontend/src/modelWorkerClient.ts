@@ -1,5 +1,5 @@
 import type { BuildProgress } from './buildProgress';
-import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, LostEdges, TabSlotMade, TabSlotStep } from './modelProtocol';
+import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CrossSlotMade, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, LostEdges, TabSlotMade, TabSlotStep } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
 type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'sheet-pieces' | 'sheet-pieces-error' | 'tab-slot-made' | 'tab-slot-made-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'query-progress' | 'body-records' | 'body-records-error' | 'part-progress' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
@@ -13,6 +13,7 @@ export interface PartBodies {
 	lostEdges?: readonly LostEdges[];
 	/** What each Tab & Slot made, by id. */
 	tabSlots?: readonly [number, TabSlotMade][];
+	crossSlots?: readonly [number, CrossSlotMade][];
 }
 
 interface InterferenceQuery {
@@ -75,7 +76,7 @@ export class ModelWorkerClient {
 				case 'build-part-error': {
 					const pending = this.partBuilds.get(data.request);
 					this.partBuilds.delete(data.request);
-					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, records: data.records, failure: data.failure, blockedFillets: data.blockedFillets, lostEdges: data.lostEdges, tabSlots: data.tabSlots });
+					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, records: data.records, failure: data.failure, blockedFillets: data.blockedFillets, lostEdges: data.lostEdges, tabSlots: data.tabSlots, crossSlots: data.crossSlots });
 					else pending?.reject(new Error(data.message));
 					break;
 				}

@@ -19,6 +19,7 @@ use crate::primitive::{PipeStep, PrimitiveStep};
 use crate::remove::RemoveStep;
 use crate::scale::ScaleStep;
 use crate::sheet_metal::bend::BendSizes;
+use crate::sheet_metal::cross_slot::CrossSlotSizes;
 use crate::sheet_metal::flange::FlangeSizes;
 use crate::sheet_metal::tab_slot::TabSlotSizes;
 use crate::shell::ShellParameters;
@@ -354,6 +355,16 @@ pub struct TabJoint {
     /// The face of the wall, or none to take the nearest one that the edge faces.
     #[serde(default)]
     pub wall: Option<FacePick>,
+}
+
+/// Sheets that cross, each slotted half way so that one goes into the other.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossSlotStep {
+    pub id: u32,
+    pub bodies: Vec<BodyId>,
+    #[serde(flatten)]
+    pub sizes: CrossSlotSizes,
 }
 
 /// A flat wall of a sheet bent along a sketch line on it.
@@ -891,6 +902,8 @@ pub enum Step {
     Flange(FlangeStep),
     #[serde(rename = "tab_slot")]
     TabSlot(TabSlotStep),
+    #[serde(rename = "cross_slot")]
+    CrossSlot(CrossSlotStep),
     Bend(BendStep),
     #[serde(rename = "flat_pattern")]
     FlatPattern(FlatPatternStep),
@@ -961,6 +974,7 @@ impl Step {
             Self::ContourFlange(step) => step.id,
             Self::Flange(step) => step.id,
             Self::TabSlot(step) => step.id,
+            Self::CrossSlot(step) => step.id,
             Self::Bend(step) => step.id,
             Self::FlatPattern(step) => step.id,
             Self::Unfold(step) => step.id,

@@ -11,13 +11,14 @@ import { defaultFeatureName } from '../frontend/src/featureName';
 import { featureInputIds, resolvePartFeature } from '../frontend/src/featureParameters';
 import { lostEdgesMessage } from '../frontend/src/featurePresentation';
 import { tabSlotStep } from '../frontend/src/modelInputs';
-import type { EdgePick, FaceKey, ModelStep, TabJoint, TabSlotMade, TabSlotStep } from '../frontend/src/modelProtocol';
+import { defaultSlotRelief, defaultTabCorners, type EdgePick, type FaceKey, type ModelStep, type SlotRelief, type TabJoint, type TabSlotMade, type TabSlotStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { parameterGraph } from '../frontend/src/parameters';
 import { emptyProject, FeatureChain, featureToolsets, planDeletion, readProject, regionReference, tabSlotBodies, type Feature, type FlangeFeature, type Project, type TabSlotFeature } from '../frontend/src/project';
 import { defaultSheetRule, ensureSheetRule, followsSheetRule, withSheetRule } from '../frontend/src/sheetRule';
 import type { SketchState } from '../frontend/src/sketchProtocol';
 import { tabSlotSummary } from '../frontend/src/tabSlotController';
+import { tabSlotArrows } from '../frontend/src/tabSlotGizmo';
 
 let ready: Promise<void> | undefined;
 const ensureKernels = () => ready ??= (async () => {
@@ -53,7 +54,8 @@ function shelf(...features: Feature[]): { project: Project; states: Map<number, 
 }
 
 const tabs = (joints: TabJoint[], changes: Partial<TabSlotFeature> = {}): TabSlotFeature => ({
-	kind: 'tab_slot', id: 9, joints, make: 'both', count: null, width: null, offsets: [0, 0], protrusion: 0, clearance: null, ...changes,
+	kind: 'tab_slot', id: 9, joints, make: 'both', layout: 'tabs', ends: 'gaps', count: null, width: null, offsets: [0, 0], protrusion: 0, clearance: null,
+	tabCorners: defaultTabCorners(), slotRelief: defaultSlotRelief(), ...changes,
 });
 
 interface Built { steps: ModelStep[]; volumes: Map<number, number>; lost: number[]; edges: { body: number; faces: [FaceKey, FaceKey] }[] }
@@ -129,8 +131,28 @@ test('tabs and slots follow the rule until they are given their own values', asy
 	await check(0);
 	Object.assign(own, { count: 3, width: 8 });
 	await check(0, 3, 8);
+	// The corners of the tabs, and room for a cutter in those of the slots.
+	own.tabCorners = { shape: 'chamfer', size: 2 };
+	own.slotRelief = { shape: 'rounded', cutter: 2 };
+	const { volumes } = await build(part);
+	near(volumes.get(4)!, 4_800 + 3 * (8 * 2 - 4) * 2);
+	near(volumes.get(3)!, 12_000 - 3 * (8 * 2 + Math.PI) * 2);
 	own.make = 'slots';
 	near((await build(part)).volumes.get(4)!, 4_800);
+});
+
+test('fingers go over all of the edge, as wide as their number makes them', async () => {
+	await ensureKernels();
+	const joint = await lower();
+	// A width from before they were fingers is kept, and does not count.
+	for (const [ends, count, width, changes] of [
+		['gaps', 2, 12, {}], ['fingers', 2, 20, {}], ['gaps', 3, 50 / 7, { offsets: [4, 6] }], ['fingers', 3, 12, { width: 5 }],
+	] as [TabSlotFeature['ends'], number, number, Partial<TabSlotFeature>][]) {
+		const { volumes, lost } = await build(shelf(tabs([joint], { layout: 'fingers', ends, count, ...changes })));
+		assert.deepEqual(lost, []);
+		near(volumes.get(4)!, 4_800 + count * width * 4);
+		near(volumes.get(3)!, 12_000 - count * (width + 0.2) * 2.2 * 2);
+	}
 });
 
 test('the walls of a box lock at the corner, whatever the sheet is', async () => {
@@ -170,7 +192,8 @@ test('tabs and slots are saved whole, and broken ones are refused', async () => 
 	await ensureKernels();
 	const joint = await lower();
 	const own = tabs([joint], {
-		name: 'Shelf', make: 'tabs', count: 3, width: 8, offsets: [1, 2.5], protrusion: -0.5, clearance: 0, expressions: { 'tab-slot-width': '4 * 2' },
+		name: 'Shelf', make: 'tabs', count: 3, width: 8, offsets: [1, 2.5], protrusion: -0.5, clearance: 0, expressions: { 'tab-slot-count': '1 + 2' },
+		tabCorners: { shape: 'fillet', size: 1.5 }, slotRelief: { shape: 'dogbone', cutter: 1 }, layout: 'fingers', ends: 'fingers',
 	});
 	for (const feature of [tabs([joint]), own]) {
 		// The document keeps the materials, not the part.
@@ -181,9 +204,72 @@ test('tabs and slots are saved whole, and broken ones are refused', async () => 
 	assert.doesNotThrow(broken({}));
 	for (const changes of [
 		{ joints: [] }, { joints: [joint, joint] }, { joints: [{ edge: joint.edge }] }, { joints: [{ edge: joint.edge, wall: null }] },
-		{ joints: [{ ...joint, wall: { ...joint.wall, body: 77 } }] }, { make: 'all' }, { count: 0 }, { count: 1.5 }, { count: 201 }, { width: 0 },
+		{ joints: [{ ...joint, wall: { ...joint.wall, body: 77 } }] }, { make: 'all' }, { layout: 'box' }, { ends: 'none' }, { count: 0 }, { count: 1.5 }, { count: 201 }, { width: 0 },
 		{ offsets: [1] }, { offsets: [-1, 0] }, { protrusion: null }, { clearance: -1 }, { clearance: undefined },
+		{ tabCorners: { shape: 'round', size: 1 } }, { tabCorners: { shape: 'none', size: 0 } }, { slotRelief: { shape: 'dogbone' } }, { slotRelief: { shape: 'square', cutter: 2 } },
 	]) assert.throws(broken(changes), undefined, JSON.stringify(changes));
+});
+
+test('tabs saved before they had corners and a layout are sharp and apart', async () => {
+	await ensureKernels();
+	const { project } = shelf(tabs([await lower()]));
+	const saved = plain(project);
+	const old = saved.features[2] as Partial<TabSlotFeature>;
+	delete old.tabCorners;
+	delete old.slotRelief;
+	delete old.layout;
+	delete old.ends;
+	const read = readProject(JSON.stringify(saved)).features[2] as TabSlotFeature;
+	assert.deepEqual([read.layout, read.ends, read.tabCorners, read.slotRelief], ['tabs', 'gaps', { shape: 'none', size: 1 }, { shape: 'none', cutter: 2 }]);
+});
+
+test('the arrows stand at a tab and at the ends of the edge, and stop where no more fits', async () => {
+	await ensureKernels();
+	const { edge } = await lower();
+	const { steps } = await build(shelf());
+	const arrows = (changes: Partial<TabSlotStep>) => {
+		const { joints: [joint] } = found(steps, edge, changes);
+		const step = { ...tabSlotStep(tabs([], { clearance: 0.1 })), ...changes };
+		return { joint, arrows: tabSlotArrows({ joint, step }) };
+	};
+	const { joint, arrows: [width, start, end] } = arrows({ count: 2, offsets: [5, 15], protrusion: 1 });
+	assert.deepEqual(plain([joint.edge, joint.out]), [60, [0, 0, -1]]);
+	assert.deepEqual([width, start, end].map(({ value, label }) => [label, value]), [['Width', 10], ['Start', 5], ['End', 15]]);
+	// The edge is at z 2, and a tab comes 3 mm out of it. The first of two is a quarter of the way.
+	const way = joint.along[0];
+	assert.deepEqual(width.origin.toArray(), [joint.start[0] + 15 * way, joint.start[1], -1]);
+	assert.deepEqual(end.origin.toArray(), [joint.start[0] + 60 * way, joint.start[1], 2]);
+	assert.deepEqual([start.direction.x, end.direction.x], [way, -way]);
+	assert.equal(arrows({ make: 'slots' }).arrows[0].origin.z, 2);
+
+	// The kernel takes the values at the limits, and none that is more than a tenth past them.
+	const reliefs: SlotRelief[] = [{ shape: 'none', cutter: 2 }, { shape: 'dogbone', cutter: 2 }, { shape: 'rounded', cutter: 2 }];
+	const tabCorners = { shape: 'chamfer', size: 1.5 } as const;
+	for (const slotRelief of reliefs) for (const sizes of [{ count: 1, width: 10 }, { count: 3, width: 10 }, { count: 3, width: null }, { count: null, width: 10 }, { count: null, width: null }]) {
+		const given = { ...sizes, slotRelief, tabCorners, offsets: [5, 5] as [number, number] };
+		const [{ min: thinnest, max: widest }, { max: farthest }] = arrows(given).arrows as Required<ReturnType<typeof tabSlotArrows>[number]>[];
+		const label = JSON.stringify(given);
+		for (const [fits, beyond] of [[{ width: widest }, { width: widest + 0.11 }], [{ width: thinnest }, { width: thinnest - 0.11 }], [{ offsets: [farthest, 5] }, { offsets: [farthest + 0.11, 5] }]] as [Partial<TabSlotStep>, Partial<TabSlotStep>][]) {
+			assert.doesNotThrow(() => found(steps, edge, { ...given, ...fits }), label);
+			if (sizes.width !== null || 'width' in beyond) assert.throws(() => found(steps, edge, { ...given, ...beyond }), undefined, label);
+		}
+	}
+});
+
+test('fingers have arrows for the offsets alone, which stop where the fingers get too thin', async () => {
+	await ensureKernels();
+	const { edge } = await lower();
+	const { steps } = await build(shelf());
+	const reliefs: SlotRelief[] = [{ shape: 'none', cutter: 2 }, { shape: 'dogbone', cutter: 2 }, { shape: 'rounded', cutter: 2 }];
+	for (const slotRelief of reliefs) for (const ends of ['gaps', 'fingers'] as const) for (const count of [2, 3]) {
+		const given: Partial<TabSlotStep> = { layout: 'fingers', ends, count, slotRelief, tabCorners: { shape: 'chamfer', size: 1.5 }, offsets: [5, 5] };
+		const { joints: [joint] } = found(steps, edge, given);
+		const arrows = tabSlotArrows({ joint, step: { ...tabSlotStep(tabs([], { clearance: 0.1 })), ...given } });
+		assert.deepEqual(arrows.map(({ key }) => key), ['start', 'end']);
+		const farthest = arrows[0].max!, label = JSON.stringify(given);
+		assert.doesNotThrow(() => found(steps, edge, { ...given, offsets: [farthest, 5] }), label);
+		assert.throws(() => found(steps, edge, { ...given, offsets: [farthest + 0.11, 5] }), undefined, label);
+	}
 });
 
 test('a rule saved before there were slots gets a clearance', () => {
@@ -202,6 +288,12 @@ test('tabs and slots tell their inputs, name, toolset and dependents', async () 
 	assert.deepEqual(featureInputIds(feature).sort(), [...always].sort());
 	const own = tabs([joint], { count: 2, width: 5, clearance: 0.2 });
 	assert.deepEqual(featureInputIds(own).sort(), [...always, 'tab-slot-count', 'tab-slot-width', 'tab-slot-clearance'].sort());
+	// A size counts only where something is made with it.
+	const shaped = { tabCorners: { shape: 'fillet', size: 1 }, slotRelief: { shape: 'dogbone', cutter: 1 } } as const;
+	for (const [make, more] of [['both', ['tab-slot-corner-size', 'tab-slot-cutter']], ['tabs', ['tab-slot-corner-size']], ['slots', ['tab-slot-cutter']]] as const) {
+		assert.deepEqual(featureInputIds(tabs([joint], { ...shaped, make })).sort(), [...always, ...more].sort());
+	}
+	assert.ok(!featureInputIds(tabs([joint], { layout: 'fingers', width: 5 })).includes('tab-slot-width'));
 	assert.equal(defaultFeatureName(feature, 1), 'Tab & Slot 2');
 	assert.deepEqual(featureToolsets(feature), ['sheet']);
 	assert.ok(followsSheetRule(feature) && !followsSheetRule(own));
@@ -245,11 +337,15 @@ test('the panel tells what was made', async () => {
 	const joint = await lower();
 	const { steps } = await build(shelf());
 	const made = found(steps, joint.edge);
-	assert.equal(tabSlotSummary(made, 'both'), '2 tabs · 10 mm wide · slots 10.2 × 2.2 mm');
-	assert.equal(tabSlotSummary(made, 'slots'), '2 slots · 10.2 × 2.2 mm');
+	const both = { make: 'both', layout: 'tabs' } as const;
+	assert.equal(tabSlotSummary(made, both), '2 tabs · 10 mm wide · slots 10.2 × 2.2 mm');
+	assert.equal(tabSlotSummary(made, { ...both, make: 'slots' }), '2 slots · 10.2 × 2.2 mm');
+	assert.equal(tabSlotSummary(made, { ...both, layout: 'fingers' }), '2 fingers · 10 mm wide · slots 10.2 × 2.2 mm');
 	const one = { ...made.joints[0], count: 1, width: 5, slot: [5.2, 2.2] as [number, number] };
-	assert.equal(tabSlotSummary({ ...made, joints: [one] }, 'tabs'), '1 tab · 5 mm wide');
-	assert.equal(tabSlotSummary({ ...made, joints: [one, made.joints[0]] }, 'both'), '3 tabs on 2 edges · 5–10 mm wide · slots 5.2–10.2 × 2.2 mm');
+	assert.equal(tabSlotSummary({ ...made, joints: [one] }, { ...both, make: 'tabs' }), '1 tab · 5 mm wide');
+	assert.equal(tabSlotSummary({ ...made, joints: [one, made.joints[0]] }, both), '3 tabs on 2 edges · 5–10 mm wide · slots 5.2–10.2 × 2.2 mm');
+	assert.equal(tabSlotSummary({ ...made, joints: [{ ...one, slot: [5.2, 3.66], angle: 60 }] }, both), '1 tab · 5 mm wide · slots 5.2 × 3.66 mm · at\u00a060°');
+	assert.equal(tabSlotSummary({ ...made, joints: [{ ...one, angle: 60 }, { ...one, angle: 90 }] }, { ...both, make: 'tabs' }), '2 tabs on 2 edges · 5 mm wide · at\u00a060–90°');
 
 	// The first offset is from the start the panel marks: it moves the tabs away from there.
 	const { start } = made.joints[0];

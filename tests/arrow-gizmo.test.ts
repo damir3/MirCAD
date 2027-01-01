@@ -8,6 +8,7 @@ import { createFilletGizmo } from '../frontend/src/filletGizmo';
 import { VIEWPORT_STYLES } from '../frontend/src/styles';
 import type { ChamferFrame, ChamferParameters, FilletParameters } from '../frontend/src/modelProtocol';
 import { createPullGizmo } from '../frontend/src/pullGizmo';
+import { createTabSlotGizmo, type TabSlotGizmoKey, type TabSlotGizmoState } from '../frontend/src/tabSlotGizmo';
 import { createTransformGizmo, type TransformGizmoState } from '../frontend/src/transformGizmo';
 
 type Point = [number, number, number];
@@ -355,4 +356,53 @@ test('a drag belongs to its pointer, and ends with its tool', t => {
 	gizmo.setState(undefined);
 	assert.ok(!gizmo.isDragging() && !gizmo.isActive() && controls.enabled);
 	assert.equal(gizmo.hitTarget(over(0, 2)), undefined);
+});
+
+test('Tab & Slot arrows set the width on both sides of a tab, and each offset from its own end', t => {
+	const view = setUp(t);
+	const changes: [TabSlotGizmoKey, number][] = [];
+	const gizmo = createTabSlotGizmo(view.host, view.scene, view.getCamera, view.controls, {
+		...noRender, onChange: (key, value) => {
+			changes.push([key, value]);
+			// The panel takes the value and gives it back.
+			const [start, end] = given.offsets;
+			given = { ...given, ...(key === 'width' ? { width: value } : { offsets: key === 'start' ? [value, end] : [start, value] }) };
+			gizmo.setState({ joint, step: given });
+		},
+	});
+	// An edge 30 mm long with one tab, 10 mm wide and 4 mm long, in its middle.
+	const joint = {
+		joint: 0, wall: { body: 1, face: { feature: 1, role: 'end' } }, start: [-15, 0, 0], edge: 30, along: [1, 0, 0], out: [0, 0, 1],
+		count: 1, width: 10, length: 4, slot: [10.2, 2.2], gap: 0,
+	} as TabSlotGizmoState['joint'];
+	const step: TabSlotGizmoState['step'] = {
+		make: 'both', layout: 'tabs', ends: 'gaps', count: null, width: null, offsets: [0, 0], clearance: 0.1, tabCorners: { shape: 'none', size: 1 }, slotRelief: { shape: 'none', cutter: 2 },
+	};
+	let given = step;
+	const reset = () => gizmo.setState({ joint, step: given = step });
+	reset();
+	assert.deepEqual(heads(view.scene).map(({ dir }) => dir.x), [1, 1, -1]);
+	drag(gizmo, [[7, 4], [9, 4]]);
+	assert.deepEqual(changes.at(-1), ['width', 14]);
+	reset();
+	drag(gizmo, [[7, 4], [40, 4]]);
+	assert.deepEqual(changes.at(-1), ['width', 30], 'as wide as the edge');
+	reset();
+	drag(gizmo, [[-13, 0], [-10, 0]]);
+	assert.deepEqual(changes.at(-1), ['start', 3]);
+	drag(gizmo, [[13, 0], [8, 0]]);
+	assert.deepEqual(changes.at(-1), ['end', 5]);
+	drag(gizmo, [[8, 0], [20, 0]]);
+	assert.deepEqual(changes.at(-1), ['end', 0]);
+
+	// On a short edge, no value covers another.
+	gizmo.setState({ joint: { ...joint, start: [-3, 0, 0], edge: 6, width: 2, length: 1 }, step });
+	const pills = view.overlay.all('mircad-gizmo-pill').filter(pill => pill.style.display !== 'none').map(pill => {
+		const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(name => Number(pill.children[0].attributes.get(name)));
+		return { x, y, w, h };
+	});
+	assert.equal(pills.length, 3);
+	pills.forEach((a, i) => pills.slice(0, i).forEach(b => assert.ok(a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h, JSON.stringify([a, b]))));
+	gizmo.setState(undefined);
+	assert.equal(heads(view.scene).length, 0);
 });

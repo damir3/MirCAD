@@ -192,8 +192,8 @@ export class HeadlessDocument {
 	}
 
 	private async build(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
-		const { bodies, flats, tabSlots, records, failure, problems } = await this.builds.build(project, marker);
-		return { bodies, flats, tabSlots, records: async ids => ids.map(id => records?.get(id)), failure, problems };
+		const { bodies, flats, tabSlots, crossSlots, records, failure, problems } = await this.builds.build(project, marker);
+		return { bodies, flats, tabSlots, crossSlots, records: async ids => ids.map(id => records?.get(id)), failure, problems };
 	}
 
 	/** Builds the active part, so that what is wrong with it is known. */

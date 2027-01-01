@@ -8,7 +8,7 @@ import type { TimelineMarker } from '../partBuildService';
 import { usesMeshes, type Project } from '../project';
 import { bodyNames, type DocumentSource, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds, boundsReport } from './geometryQuery';
-import { flatPatternReport, isOutdated, tabSlotReport } from './sheetReport';
+import { crossSlotReport, flatPatternReport, isOutdated, tabSlotReport } from './sheetReport';
 import { MeshReader, type MeshHost } from './meshReader';
 import { PartDraft, type DraftBuilds, type DraftContext, type DraftOperation } from './partDraft';
 import { AgentError, type PartEdit } from './protocol';
@@ -166,6 +166,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 	const materials = partBodyMaterials(project);
 	const flats = [...trial.flats ?? []].filter(([id, flat]) => JSON.stringify(known.flats?.get(id)) !== JSON.stringify(flat)).map(([id, flat]) => flatPatternReport(id, flatName(id), flat, materials));
 	const tabSlots = [...trial.tabSlots ?? []].filter(([id, made]) => JSON.stringify(known.tabSlots?.get(id)) !== JSON.stringify(made)).map(([id, made]) => tabSlotReport(id, names.get(id) ?? '', made));
+	const crossSlots = [...trial.crossSlots ?? []].filter(([id, made]) => JSON.stringify(known.crossSlots?.get(id)) !== JSON.stringify(made)).map(([id, made]) => crossSlotReport(id, names.get(id) ?? '', made));
 	const outdated = project.sketches.filter(sketch => isOutdated(sketch, trial.flats)).map(({ id, name }) => ({ id, name }));
 	const users = draft.usersOfChangedParameters();
 	return {
@@ -176,6 +177,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 		bodies,
 		...(flats.length ? { flatPatterns: flats } : {}),
 		...(tabSlots.length ? { tabSlots } : {}),
+		...(crossSlots.length ? { crossSlots } : {}),
 		...(outdated.length ? { outdatedNests: outdated } : {}),
 		...(draft.deleted.length ? { deleted: draft.deleted } : {}),
 		...(problems.length ? { problems } : {}),

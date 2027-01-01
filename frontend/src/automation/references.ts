@@ -69,6 +69,7 @@ function resultBody(feature: Feature | undefined): number | undefined {
 	if (feature.kind === 'bend' || feature.kind === 'refold') return feature.body;
 	if (feature.kind === 'unfold') return feature.face.body;
 	if (feature.kind === 'tab_slot') return tabSlotBodies(feature)[0];
+	if (feature.kind === 'cross_slot') return feature.bodies[0];
 }
 
 function describe(entry: Fields): string {

@@ -11,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'lofting' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'crossSlots' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -129,6 +129,10 @@ export class ModelSelectionController {
 				this.workspace.mirrorToolController.pickConstruction(target.id);
 				return;
 			}
+		}
+		if (this.tool === 'crossSlot' && target.kind === 'body') {
+			this.workspace.crossSlots.pickBody(target.id);
+			return;
 		}
 		if (this.tool === 'splitBody') {
 			if (target.kind === 'body') {
@@ -409,6 +413,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'mirror') {
 			if (target?.kind === 'face') this.workspace.mirrorToolController.pickMirrorBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'crossSlot') {
+			if (target?.kind === 'face') this.workspace.crossSlots.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'splitBody') {

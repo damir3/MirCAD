@@ -1,7 +1,7 @@
 import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { contentKey } from './contentKey';
 import type { ConstructionItem } from './construction';
-import type { DisplayBody, FaceProjection, FlatPattern, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane, TabSlotMade } from './modelProtocol';
+import type { DisplayBody, FaceProjection, FlatPattern, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane, CrossSlotMade, TabSlotMade } from './modelProtocol';
 import { resolvePartFeature } from './featureParameters';
 import { datumFrame, sketchProjectionSteps, tabSlotStep } from './modelInputs';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
@@ -20,6 +20,7 @@ export interface PartBuild {
 	flats?: ReadonlyMap<number, FlatPattern>;
 	/** What each Tab & Slot made, by id. */
 	tabSlots?: ReadonlyMap<number, TabSlotMade>;
+	crossSlots?: ReadonlyMap<number, CrossSlotMade>;
 	/** The flat patterns as they lie beside the part. */
 	flatBodies?: DisplayBody[];
 	/** Each body's native record by body id, for interference checks. */
@@ -314,6 +315,6 @@ export class PartBuildService {
 		// The operation a build stopped at.
 		const stopped = /^Operation (\d+): (.*)/s.exec(built.failure ?? '');
 		if (stopped) problems.set(Number(stopped[1]), stopped[2]);
-		return { bodies, flats, tabSlots: new Map(built.tabSlots), flatBodies: built.bodies.filter(({ flat }) => flat), records, failure: built.failure ?? incomplete, problems, splitBodies };
+		return { bodies, flats, tabSlots: new Map(built.tabSlots), crossSlots: new Map(built.crossSlots), flatBodies: built.bodies.filter(({ flat }) => flat), records, failure: built.failure ?? incomplete, problems, splitBodies };
 	}
 }

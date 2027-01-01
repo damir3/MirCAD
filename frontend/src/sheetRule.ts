@@ -148,7 +148,7 @@ export function sheetRuleSummary({ thickness, radius, kFactor }: SheetRule): str
 
 /** Whether an operation belongs to sheet metal: a Base Flange is an extrusion marked as one. */
 export function isSheetMetalFeature(feature: Feature): boolean {
-	return feature.kind === 'contour_flange' || feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'tab_slot' || feature.kind === 'bend' || feature.kind === 'flat_pattern'
+	return feature.kind === 'contour_flange' || feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'tab_slot' || feature.kind === 'cross_slot' || feature.kind === 'bend' || feature.kind === 'flat_pattern'
 		|| feature.kind === 'unfold' || feature.kind === 'refold'
 		|| (feature.kind === 'extrusion' && feature.sheet !== undefined);
 }
@@ -164,7 +164,7 @@ export function followsSheetRule(feature: Feature): boolean {
 		|| ((feature.kind === 'flat_pattern' || feature.kind === 'unfold') && feature.kFactor === null)
 		|| (feature.kind === 'contour_flange' && (feature.thickness === null || feature.radius === null))
 		|| (feature.kind === 'hem' && (feature.radius === null || feature.gap === null))
-		|| (feature.kind === 'tab_slot' && feature.clearance === null)
+		|| ((feature.kind === 'tab_slot' || feature.kind === 'cross_slot') && feature.clearance === null)
 		|| (feature.kind === 'bend' && (feature.radius === null || feature.kFactor === null))
 		|| (feature.kind === 'flange' && [feature.radius, feature.gap, feature.corner, feature.cornerRelief, feature.bendRelief].includes(null));
 }
@@ -180,7 +180,7 @@ export function withSheetRule(feature: Feature, saved: SheetRule | undefined, va
 	}
 	if (feature.kind === 'flat_pattern' || feature.kind === 'unfold') return { feature: { ...feature, kFactor: feature.kFactor ?? rule.kFactor } };
 	if (feature.kind === 'hem') return { feature: { ...feature, radius: feature.radius ?? rule.radius, gap: feature.gap ?? rule.gap } };
-	if (feature.kind === 'tab_slot') return { feature: { ...feature, clearance: feature.clearance ?? rule.clearance } };
+	if (feature.kind === 'tab_slot' || feature.kind === 'cross_slot') return { feature: { ...feature, clearance: feature.clearance ?? rule.clearance } };
 	if (feature.kind === 'bend') return { feature: { ...feature, radius: feature.radius ?? rule.radius, kFactor: feature.kFactor ?? rule.kFactor } };
 	if (feature.kind === 'flange') {
 		return { feature: {

@@ -49,6 +49,7 @@ import { installInspectorIconFields } from './inspectorIconFields';
 import { EdgeToolController } from './edgeToolController';
 import { BendController } from './bendController';
 import { FlangeController } from './flangeController';
+import { CrossSlotController } from './crossSlotController';
 import { TabSlotController } from './tabSlotController';
 import { FlatPatternController } from './flatPatternController';
 import { NestController } from './nestController';
@@ -646,6 +647,7 @@ const workspace: WorkspaceBindings = {
 	get edgeTools() { return edgeTools; },
 	get flanges() { return flanges; },
 	get tabSlots() { return tabSlots; },
+	get crossSlots() { return crossSlots; },
 	get bends() { return bends; },
 	get flatPatterns() { return flatPatterns; },
 	get nests() { return nests; },
@@ -879,6 +881,7 @@ const featureValueControls = createFeatureValueControls(
 const edgeTools = new EdgeToolController(workspace);
 const flanges = new FlangeController(workspace);
 const tabSlots = new TabSlotController(workspace);
+const crossSlots = new CrossSlotController(workspace);
 const bends = new BendController(workspace);
 const flatPatterns = new FlatPatternController(workspace);
 const startNesting = () => new Worker(new URL('./nestWorker.ts', import.meta.url), { type: 'module' });
@@ -934,6 +937,7 @@ try {
 		edgeTools.handleChamferChange.bind(edgeTools),
 		edgeTools.handleFilletChange.bind(edgeTools),
 		change => { if (!bends.handleGizmo(change)) flanges.handleGizmo(change); },
+		(key, value) => tabSlots.handleGizmo(key, value),
 		target => { if (!lofting.pickRail(target) && !surfaceTools.pickCurve(target) && !bends.pickLine(target)) sweeping.pickSweepPath(target); },
 		pullToolController.handlePullChange.bind(pullToolController),
 		(target, mode) => {
@@ -1139,6 +1143,10 @@ modelWorker.connect(data => {
 		flanges.receivePreview(data);
 		return;
 	}
+	if (data.type === 'cross-slot-preview') {
+		crossSlots.receivePreview(data);
+		return;
+	}
 	if (data.type === 'tab-slot-preview') {
 		tabSlots.receivePreview(data);
 		return;
@@ -1232,6 +1240,7 @@ modelWorker.connect(data => {
 	edgeTools.workerFailed();
 	flanges.workerFailed();
 	tabSlots.workerFailed();
+	crossSlots.workerFailed();
 	bends.workerFailed();
 	flatPatterns.workerFailed();
 	unfolds.workerFailed();
@@ -1800,7 +1809,7 @@ async function agentGeometry({ id, project, marker }: PartSource): Promise<PartG
 		const revision = modelBuild.solidRevision;
 		if (revision !== undefined && documents.project === project) {
 			return {
-				bodies: withoutFlatPatterns(modelBuild.displayBodies), flats: new Map(modelBuild.bodies.flatMap(({ id, flat }) => flat ? [[id, flat] as const] : [])), tabSlots: modelBuild.tabSlotsMade,
+				bodies: withoutFlatPatterns(modelBuild.displayBodies), flats: new Map(modelBuild.bodies.flatMap(({ id, flat }) => flat ? [[id, flat] as const] : [])), tabSlots: modelBuild.tabSlotsMade, crossSlots: modelBuild.crossSlotsMade,
 				records: ids => modelWorker.bodyRecords(revision, [...ids]), problems: agentProblems(),
 			};
 		}
@@ -1812,8 +1821,8 @@ async function agentGeometry({ id, project, marker }: PartSource): Promise<PartG
 const agentNests = new NestRunner(startNesting);
 
 async function agentBuild(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
-	const { bodies, flats, tabSlots, records, failure, problems } = await partBuilds.build(project, marker);
-	return { bodies, flats, tabSlots, records: async ids => ids.map(body => records?.get(body)), failure, problems };
+	const { bodies, flats, tabSlots, crossSlots, records, failure, problems } = await partBuilds.build(project, marker);
+	return { bodies, flats, tabSlots, crossSlots, records: async ids => ids.map(body => records?.get(body)), failure, problems };
 }
 
 /** Waits until what the workspace shows is built: the active part, and the placed parts in Assembly. */

@@ -443,6 +443,7 @@ fn moved_or_cut(step: &Step) -> Vec<BodyId> {
             })
             .flatten()
             .collect(),
+        Step::CrossSlot(step) => step.bodies.clone(),
         Step::Bend(step) => step.body.into_iter().collect(),
         Step::FlatPattern(step) => vec![step.face.body],
         Step::Unfold(step) => vec![step.face.body],
@@ -484,6 +485,7 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         | Step::ContourFlange(_)
         | Step::Flange(_)
         | Step::TabSlot(_)
+        | Step::CrossSlot(_)
         | Step::Bend(_)
         | Step::FlatPattern(_)
         | Step::Unfold(_)

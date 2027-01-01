@@ -1,12 +1,13 @@
 import { setBlocked, waitFor } from './blocked';
 import { button, element, iconOptions, input } from './dom';
-import { mircadIcons } from './icons';
+import { mircadIcons, slotReliefIcons, tabCornerIcons } from './icons';
 import { faceIndex, tabSlotStep } from './modelInputs';
-import { maxTabs, sameEdgePick, sameFacePick, validTabCount } from './modelProtocol';
-import type { BodyPick, EdgePick, FacePick, ModelResult, TabSlotMade, TabSlotMake, TabSlotStep } from './modelProtocol';
-import type { Feature, TabSlotFeature } from './project';
+import { defaultSlotRelief, defaultTabCorners, maxTabs, sameEdgePick, sameFacePick, validTabCount } from './modelProtocol';
+import type { BodyPick, EdgePick, FacePick, ModelResult, FingerEnds, SlotReliefShape, TabCornerShape, TabLayout, TabSlotMade, TabSlotMake, TabSlotStep } from './modelProtocol';
+import { cutsTabCorners, relievesSlots, type Feature, type TabSlotFeature } from './project';
 import { RuleField } from './ruleField';
 import { ensureSheetRule, minSheetSize, resolveSheetRule, validFlangeOffset, validProtrusion, validSheetSize, withSheetRule } from './sheetRule';
+import type { TabSlotGizmoKey } from './tabSlotGizmo';
 import type { SelectionMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -26,24 +27,36 @@ const wallPrompt = 'Select the face of the wall that the edge selected last face
 export const missingTabJoint = 'The selected edges or their walls are missing. Edit the operation and select them again.';
 const makeNames: Record<TabSlotMake, string> = { both: 'Tabs and Slots', tabs: 'Tabs Only', slots: 'Slots Only' };
 const makeIcons: Record<TabSlotMake, string> = { both: mircadIcons.tabSlotBoth, tabs: mircadIcons.tabSlotTabs, slots: mircadIcons.tabSlotSlots };
+const layoutNames: Record<TabLayout, string> = { tabs: 'Tabs', fingers: 'Fingers over all of the edge' };
+const layoutIcons: Record<TabLayout, string> = { tabs: mircadIcons.tabSlotLayoutTabs, fingers: mircadIcons.tabSlotLayoutFingers };
+const endNames: Record<FingerEnds, string> = { gaps: 'Gaps at the Ends', fingers: 'Fingers at the Ends' };
+const endIcons: Record<FingerEnds, string> = { gaps: mircadIcons.tabSlotEndsGaps, fingers: mircadIcons.tabSlotEndsFingers };
+const cornerNames: Record<TabCornerShape, string> = { none: 'Sharp', chamfer: 'Chamfer', fillet: 'Fillet' };
+export const reliefNames: Record<SlotReliefShape, string> = { none: 'Sharp', dogbone: 'Dog-Bone: the cutter goes into each corner', rounded: 'Rounded Ends: the slot is longer' };
 const autoTitles = { followed: 'Chosen for the length and the thickness of each edge. Click to keep it as a value of this operation.', own: 'Choose it for each edge' };
 
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false });
 const round = (value: number) => Number(value.toFixed(3));
 
+/** Whether sheets meet or cross at an angle other than 90°, as it would be shown. */
+export const isSlanted = (angle: number): boolean => format.format(angle) !== '90';
+
 /** What was made, in a line: how many tabs, and the sizes that all of them share. */
-export function tabSlotSummary({ joints }: TabSlotMade, make: TabSlotMake): string {
+export function tabSlotSummary({ joints }: TabSlotMade, { make, layout }: Pick<TabSlotFeature, 'make' | 'layout'>): string {
 	const total = joints.reduce((sum, { count }) => sum + count, 0);
+	const angles = joints.map(({ angle }) => angle);
 	const range = (sizes: readonly number[]) => {
 		const [low, high] = [Math.min(...sizes), Math.max(...sizes)].map(size => format.format(size));
 		return low === high ? low : `${low}–${high}`;
 	};
-	const piece = make === 'slots' ? 'slot' : 'tab';
+	const piece = make === 'slots' ? 'slot' : layout === 'fingers' ? 'finger' : 'tab';
 	const slots = `${range(joints.map(({ slot }) => slot[0]))} × ${range(joints.map(({ slot }) => slot[1]))} mm`;
 	return [
 		`${total} ${piece}${total === 1 ? '' : 's'}${joints.length > 1 ? ` on ${joints.length} edges` : ''}`,
 		...make === 'slots' ? [slots] : [`${range(joints.map(({ width }) => width))} mm wide`],
 		...make === 'both' ? [`slots ${slots}`] : [],
+		// Sheets mostly meet square. Where one leans, its slots are wider, and this says why.
+		...angles.some(isSlanted) ? [`at\u00a0${range(angles)}°`] : [],
 	].join(' · ');
 }
 
@@ -68,6 +81,12 @@ export class TabSlotController {
 	private readonly offsets = [input('tab-slot-offset-start'), input('tab-slot-offset-end')] as const;
 	private readonly protrusion = input('tab-slot-protrusion');
 	private readonly clearanceField = input('tab-slot-clearance');
+	private readonly layout = iconOptions<TabLayout>('tab-slot-layout', layoutNames, layoutIcons);
+	private readonly ends = iconOptions<FingerEnds>('tab-slot-ends', endNames, endIcons);
+	private readonly corners = iconOptions<TabCornerShape>('tab-slot-corners', cornerNames, tabCornerIcons);
+	private readonly cornerSize = input('tab-slot-corner-size');
+	private readonly relief = iconOptions<SlotReliefShape>('tab-slot-relief', reliefNames, slotReliefIcons);
+	private readonly cutter = input('tab-slot-cutter');
 	private readonly summary = element('tab-slot-summary');
 	private readonly warnings = element('tab-slot-warnings');
 	private readonly count = new RuleField(this.countField, () => shared(this.made, 'count'), () => this.switched(), autoTitles);
@@ -87,6 +106,8 @@ export class TabSlotController {
 	private inFlight = false;
 	/** What the last preview made, kept until the next one is ready. */
 	private made: TabSlotMade | undefined;
+	/** The edge with the arrows. It is known from the last preview that was good, so that a drag goes on over sizes that are not. */
+	private placed: { edge: EdgePick; joint: TabSlotMade['joints'][number] } | undefined;
 
 	constructor(private readonly workspace: Workspace) {
 		this.toolButton.onclick = () => this.begin();
@@ -101,8 +122,8 @@ export class TabSlotController {
 			this.joints = this.joints.map(({ edge }) => ({ edge, wall: null }));
 			this.pick(false);
 		};
-		for (const field of [this.countField, this.widthField, ...this.offsets, this.protrusion, this.clearanceField]) field.oninput = () => this.sync();
-		this.make.onchange = () => this.sync();
+		for (const field of [this.countField, this.widthField, ...this.offsets, this.protrusion, this.clearanceField, this.cornerSize, this.cutter]) field.oninput = () => this.sync();
+		for (const control of [this.make, this.layout, this.ends, this.corners, this.relief]) control.onchange = () => this.sync();
 		this.form.onsubmit = event => {
 			event.preventDefault();
 			this.apply();
@@ -147,11 +168,18 @@ export class TabSlotController {
 		this.joints = feature ? [...feature.joints] : edges.map(edge => ({ edge, wall: null }));
 		this.form.reset();
 		this.make.value = feature?.make ?? 'both';
+		this.layout.value = feature?.layout ?? 'tabs';
+		this.ends.value = feature?.ends ?? 'gaps';
 		this.count.load(feature?.count ?? null);
 		this.width.load(feature?.width ?? null);
 		this.clearance.load(feature?.clearance ?? null);
 		this.offsets.forEach((field, end) => { field.value = String(feature?.offsets[end] ?? 0); });
 		this.protrusion.value = String(feature?.protrusion ?? 0);
+		const corners = feature?.tabCorners ?? defaultTabCorners(), relief = feature?.slotRelief ?? defaultSlotRelief();
+		this.corners.value = corners.shape;
+		this.cornerSize.value = String(corners.size);
+		this.relief.value = relief.shape;
+		this.cutter.value = String(relief.cutter);
 		workspace.restoreFeatureExpressions(feature);
 		workspace.updateInspector();
 	}
@@ -191,22 +219,53 @@ export class TabSlotController {
 		return found ? faceIndex(found, face) : -1;
 	}
 
+	/** A value set by dragging an arrow. */
+	handleGizmo(key: TabSlotGizmoKey, value: number): void {
+		if (!this.editing || this.workspace.tool !== 'tabSlot') return;
+		if (key === 'width') this.width.release();
+		const field = key === 'width' ? this.widthField : this.offsets[key === 'start' ? 0 : 1];
+		field.value = String(value);
+		this.sync();
+		this.workspace.featureValueControls.refresh();
+	}
+
+	/** A size that does not count now keeps its value, but must not stop the operation. */
+	private sizeOr(field: HTMLInputElement, used: boolean, usual: number): number {
+		const size = this.workspace.fieldNumber(field);
+		return used || validSheetSize(size) ? size : usual;
+	}
+
+	/** The corners of the tabs and of the slots as the panel describes them. */
+	private shapes(): Pick<TabSlotFeature, 'make' | 'tabCorners' | 'slotRelief'> {
+		const make = this.make.value;
+		const tabCorners = { ...defaultTabCorners(), shape: this.corners.value }, slotRelief = { ...defaultSlotRelief(), shape: this.relief.value };
+		tabCorners.size = this.sizeOr(this.cornerSize, cutsTabCorners({ make, tabCorners }), tabCorners.size);
+		slotRelief.cutter = this.sizeOr(this.cutter, relievesSlots({ make, slotRelief }), slotRelief.cutter);
+		return { make, tabCorners, slotRelief };
+	}
+
 	/** The operation as the panel describes it, or what it lacks. */
 	private draft(): Draft | string {
 		const { workspace, feature } = this;
 		if (!this.joints.length) return prompt;
 		const number = (field: HTMLInputElement) => workspace.fieldNumber(field);
-		const count = this.count.following ? null : number(this.countField), width = this.width.following ? null : number(this.widthField);
+		const layout = this.layout.value, ends = this.ends.value;
+		const count = this.count.following ? null : number(this.countField);
+		// Fingers have no width of their own. What was given stays for when they are made tabs, unless it is no width.
+		const given = this.width.following ? null : number(this.widthField), width = layout === 'fingers' && given !== null && !validSheetSize(given) ? null : given;
 		const offsets: [number, number] = [number(this.offsets[0]), number(this.offsets[1])];
 		const protrusion = number(this.protrusion), clearance = this.clearance.following ? null : number(this.clearanceField);
-		if (count !== null && !validTabCount(count)) return `Enter a whole number of tabs from 1 to ${maxTabs}.`;
+		if (count !== null && !validTabCount(count)) return `Enter a whole number of ${layout} from 1 to ${maxTabs}.`;
 		if (width !== null && !validSheetSize(width)) return `Enter a width of at least ${minSheetSize} mm.`;
 		if (!offsets.every(validFlangeOffset)) return 'Enter offsets of zero or more.';
 		if (!validProtrusion(protrusion)) return 'Enter how far the tabs come out of the wall.';
 		if (clearance !== null && !validFlangeOffset(clearance)) return 'Enter a clearance of zero or more.';
+		const { make, tabCorners, slotRelief } = this.shapes();
+		if (!validSheetSize(tabCorners.size)) return `Enter a corner size of at least ${minSheetSize} mm.`;
+		if (!validSheetSize(slotRelief.cutter)) return `Enter a cutter diameter of at least ${minSheetSize} mm.`;
 		return {
-			kind: 'tab_slot', id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), make: this.make.value,
-			count, width, offsets, protrusion, clearance, suppressed: feature?.suppressed,
+			kind: 'tab_slot', id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), make,
+			layout, ends, count, width, offsets, protrusion, clearance, tabCorners, slotRelief, suppressed: feature?.suppressed,
 		};
 	}
 
@@ -216,10 +275,11 @@ export class TabSlotController {
 		this.feature = undefined;
 		this.joints = [];
 		this.dropped = { edges: 0, walls: 0 };
-		this.preview = this.made = undefined;
+		this.preview = this.made = this.placed = undefined;
 		const { previewHold, view } = this.workspace;
 		view?.setFaceToolSelection('tabWall', []);
 		view?.setEdgeStarts([]);
+		view?.setTabSlotGizmo(undefined);
 		if (!previewHold) view?.setFilletPreview();
 	}
 
@@ -261,13 +321,21 @@ export class TabSlotController {
 		if (problem) workspace.show(this.withDropped(problem), this.joints.length > 0);
 		else if (this.pickingWall) workspace.show(wallPrompt);
 		else if (preview?.failure) workspace.show(this.withDropped(preview.failure), true);
-		else if (preview?.done) workspace.show(this.withDropped('Select more edges, change the sizes, or select OK.'));
+		else if (preview?.done) workspace.show(this.withDropped('Drag the arrows, select more edges, or select OK.'));
 	}
 
 	private render(): void {
 		const { joints, made, workspace } = this;
 		for (const field of [this.count, this.width, this.clearance]) field.refresh();
 		for (const [source, field] of [[this.count, this.countField], [this.width, this.widthField]] as const) field.placeholder = source.following ? 'Auto' : '';
+
+		const shapes = this.shapes(), fingers = this.layout.value === 'fingers';
+		element('tab-slot-ends-row').hidden = !fingers;
+		element('tab-slot-width-row').hidden = fingers;
+		element('tab-slot-corners-row').hidden = shapes.make === 'slots';
+		element('tab-slot-corner-size-row').hidden = !cutsTabCorners(shapes);
+		element('tab-slot-relief-row').hidden = shapes.make === 'tabs';
+		element('tab-slot-cutter-row').hidden = !relievesSlots(shapes);
 
 		this.pickEdges.textContent = joints.length ? `${joints.length} selected` : 'Select in 3D';
 		this.pickEdges.classList.toggle('empty', !joints.length);
@@ -288,11 +356,20 @@ export class TabSlotController {
 		workspace.view?.setFaceToolSelection('tabWall', last && index >= 0 ? [{ body: last.body, face: index }] : []);
 
 		// The tabs of the last preview stay in view while the next one is made, and so does what is said of them.
-		this.summary.textContent = made ? tabSlotSummary(made, this.make.value) : '';
+		this.summary.textContent = made ? tabSlotSummary(made, { make: this.make.value, layout: this.layout.value }) : '';
 		this.summary.hidden = !made;
 		this.warnings.textContent = made?.warnings.join(' ') ?? '';
 		this.warnings.hidden = !made?.warnings.length;
 		workspace.view?.setEdgeStarts(made?.joints.map(({ start }) => start) ?? []);
+		this.syncGizmo();
+	}
+
+	/** The arrows stand at the edge selected last, by the sizes in the panel. */
+	private syncGizmo(): void {
+		const { placed, step } = this;
+		const last = this.joints.at(-1);
+		const shown = placed && step && last && !this.pickingWall && sameEdgePick(placed.edge, last.edge);
+		this.workspace.view?.setTabSlotGizmo(shown ? { joint: placed.joint, step } : undefined);
 	}
 
 	private previewKey(step: TabSlotStep): string {
@@ -322,6 +399,8 @@ export class TabSlotController {
 			preview.done = Boolean(data.bodies);
 			preview.failure = data.bodies ? undefined : data.failure ?? 'Nothing was made.';
 			this.made = data.made;
+			const last = step.joints.length - 1, joint = data.made?.joints.find(({ joint }) => joint === last);
+			if (joint) this.placed = { edge: step.joints[last].edge, joint };
 			// The walls that were found are kept, so that no change of the sizes moves the tabs to another.
 			this.joints = this.joints.map((joint, i) => ({ ...joint, wall: joint.wall ?? data.made?.joints.find(({ joint }) => joint === i)?.wall ?? null }));
 			preview.key = this.previewKey({ ...step, joints: this.joints });

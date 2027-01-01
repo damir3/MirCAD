@@ -9,7 +9,7 @@ import type { SketchFeature } from '../frontend/src/project';
 import { near, refused, setup } from './automationBench';
 
 interface Flat { id: number; name: string; body: number; size: [number, number]; thickness: number; bends: { direction: string; angle: number; radius: number; length: number }[]; warnings?: string[] }
-interface Slotted { id: number; name: string; edges: { wall: number; start: number[]; count: number; width: number; length: number; slot: number[]; gap: number }[]; warnings?: string[] }
+interface Slotted { id: number; name: string; edges: { wall: number; start: number[]; count: number; width: number; length: number; slot: number[]; gap: number; angle: number }[]; warnings?: string[] }
 interface Body { id: number; volume: number }
 interface Created { id: number; as?: string; kind: string; placed: number; usedPercent: number; leftOver?: { pattern: number; quantity: number; why: string }[] }
 interface Report {
@@ -78,6 +78,10 @@ test('one operation can leave the rule and follow it again', async () => {
 	const { context, ids } = await made();
 	const own = await build(context, [{ op: 'edit_feature', id: ids.walls, set: { radius: 'wall * 2', cornerRelief: { shape: 'square' } } }]);
 	assert.equal(own.flatPatterns![0].bends[0].radius, 4);
+	// An expression stays when another field of the relief changes.
+	await build(context, [{ op: 'edit_feature', id: ids.walls, set: { cornerRelief: { size: 'wall + 0.5' } } }]);
+	await build(context, [{ op: 'edit_feature', id: ids.walls, set: { cornerRelief: { shape: 'round' } } }]);
+	assert.equal(context.documents.project.features.find(({ id }) => id === ids.walls)!.expressions!['flange-corner-relief-size'], 'wall + 0.5');
 	const back = await build(context, [{ op: 'edit_feature', id: ids.walls, set: { radius: null, cornerRelief: null } }]);
 	near(back.bodies.changed![0].volume, trayVolume, 0.01);
 
@@ -219,6 +223,7 @@ test('an operation in the middle of the timeline leaves the others in their orde
 });
 
 /** A plate 100 × 60 × 2, and a sheet 60 wide and 40 high that stands on it. */
+interface Crossed { id: number; name: string; warnings?: string[]; crossings: { middle: number[]; direction: number[]; angle: number; slots: { body: number; from: string; width: number; depth: number }[] }[] }
 const shelf = [
 	{ op: 'set_sheet_rule', thickness: 2 }, ...base,
 	{ op: 'add_sketch', as: 'rib', plane: { axis: 'XZ', offset: 30 }, geometry: [{ rect: { from: [20, 2], to: [80, 42] } }] },
@@ -248,7 +253,7 @@ test('tabs find their wall, and the answer tells what was made', async () => {
 	assert.equal(report.tabSlots!.length, 1);
 	assert.deepEqual([made.id, made.name, made.warnings], [ids.lock, 'Tab & Slot 3', undefined]);
 	const [{ start, ...edge }] = made.edges;
-	assert.deepEqual(edge, { wall: ids.plate, count: 2, width: 10, length: 2, slot: [10.2, 2.2], gap: 0 });
+	assert.deepEqual(edge, { wall: ids.plate, count: 2, width: 10, length: 2, slot: [10.2, 2.2], gap: 0, angle: 90 });
 	assert.ok([20, 80].includes(start[0]) && start[2] === 2, String(start));
 	nearAll(await volumes(), locked(2, 10, 0.1));
 	const { part } = await context.run('document', {}) as { part: { tabSlots: Slotted[] } };
@@ -291,6 +296,126 @@ test('tabs follow the rule and are changed field by field', async () => {
 	assert.deepEqual(joints(), before);
 	// Nothing is told again when something else changes.
 	assert.equal((await build(context, [{ op: 'rename', kind: 'feature', id: ids.plate, name: 'Plate' }])).tabSlots, undefined);
+});
+
+test('tabs get corners and slots get room for a cutter', async () => {
+	const { context, ids, volumes } = await shelved();
+	const set = (fields: object) => build(context, [{ op: 'edit_feature', id: ids.lock, set: fields }]);
+	const saved = () => {
+		const feature = context.documents.project.features.find(({ id }) => id === ids.lock)!;
+		return feature.kind === 'tab_slot' ? [feature.tabCorners, feature.slotRelief] : assert.fail();
+	};
+	const [plate, shelf] = locked(2, 10, 0.1);
+	await set({ tabCorners: { shape: 'chamfer' }, slotRelief: { shape: 'rounded' } });
+	assert.deepEqual(saved(), [{ shape: 'chamfer', size: 1 }, { shape: 'rounded', cutter: 2 }]);
+	nearAll(await volumes(), [plate - 2 * 2 * (2 * 0.2 + Math.PI), shelf - 2 * 2]);
+
+	await build(context, [{ op: 'set_parameter', name: 'cutter', expression: 1 }]);
+	await set({ tabCorners: { shape: 'fillet', size: 'cutter * 2' }, slotRelief: { cutter: 'cutter' } });
+	nearAll(await volumes(), [plate - 2 * 2 * (1.2 + Math.PI / 4), shelf - 2 * 4 * 4 * (1 - Math.PI / 4)]);
+	// A shop cuts the arcs as they are.
+	const { created: [flat] } = await build(context, [{ op: 'add_feature', kind: 'flat_pattern', face: { body: ids.plate, normal: 'Z' } }]);
+	const { data } = await context.run('exportModel', { format: 'dxf', item: flat.id }) as { data: string };
+	const doc = new SketchDocument();
+	assert.ok(doc.importDXF(Buffer.from(data, 'base64').toString()).success);
+	near(Math.max(...sketchState(doc).regions.map(({ area }) => area)), (await volumes())[0] / 2, 0.01);
+
+	await build(context, [{ op: 'set_parameter', name: 'cutter', expression: 0.5 }]);
+	await set({ slotRelief: { shape: 'dogbone' } });
+	// Each corner gets half of the circle without the triangle that is in the slot.
+	near((await volumes())[0], plate - 2 * 2 * 4 * (Math.PI / 2 - 1) / 16);
+	await set({ tabCorners: null, slotRelief: null });
+	nearAll(await volumes(), [plate, shelf]);
+	await refused(context, () => set({ tabCorners: { shape: 'chamfer', size: 3 } }), 'build_failed', /up to 2\.00 mm/);
+	await refused(context, () => set({ slotRelief: { shape: 'dogbone', cutter: 3 } }), 'build_failed', /2\.20 mm wide/);
+	for (const [fields, message] of [
+		[{ slotRelief: { shape: 'dogbone', size: 3 } }, /size/], [{ tabCorners: { shape: 'round' } }, /corners/], [{ slotRelief: 2 }, /slotRelief/],
+	] as const) await refused(context, () => set(fields), 'invalid_operation', message);
+});
+
+test('tabs become fingers, which take no width', async () => {
+	const { context, ids, volumes, report } = await shelved();
+	const set = (fields: object) => build(context, [{ op: 'edit_feature', id: ids.lock, set: fields }]);
+	await build(context, [{ op: 'set_parameter', name: 'tab', expression: 7 }]);
+	await set({ width: 'tab' });
+	const { tabSlots: [{ edges: [edge] }] } = await set({ layout: 'fingers', count: 2 }) as Required<Report>;
+	assert.deepEqual([edge.count, edge.width, edge.slot], [2, 12, [12.2, 2.2]]);
+	nearAll(await volumes(), locked(2, 12, 0.1));
+	await set({ ends: 'fingers' });
+	nearAll(await volumes(), locked(2, 20, 0.1));
+	await refused(context, () => set({ width: 5 }), 'invalid_operation', /width/);
+	await refused(context, () => set({ layout: 'rows' }), 'invalid_operation', /layout/i);
+	const back = await set({ layout: 'tabs', count: null, width: null });
+	assert.deepEqual(back.tabSlots![0].edges[0].slot, report.tabSlots![0].edges[0].slot);
+	await refused(context, () => set({ ends: 'fingers', layout: 'tabs' }), 'invalid_operation', /ends/);
+});
+
+test('sheets that cross go into slots of each other', async () => {
+	const context = setup();
+	const { created, crossSlots } = await build(context, [
+		{ op: 'set_sheet_rule', thickness: 2, clearance: 0.1 },
+		{ op: 'add_sketch', as: 'long', plane: 'XZ', geometry: [{ rect: { from: [0, 0], to: [100, 40] } }] },
+		{ op: 'add_feature', as: 'first', kind: 'base_flange', profile: { sketch: '$long' } },
+		...[30, 70].flatMap((offset, index) => [
+			{ op: 'add_sketch', as: `short${index}`, plane: { axis: 'YZ', offset }, geometry: [{ rect: { from: [-40, 0], to: [40, 40] } }] },
+			{ op: 'add_feature', as: `rib${index}`, kind: 'base_flange', profile: { sketch: `$short${index}` } },
+		]),
+		{ op: 'add_feature', as: 'cross', kind: 'cross_slot', bodies: ['$first', '$rib0', '$rib1'] },
+	]) as unknown as { created: { as: string; id: number }[]; crossSlots: Crossed[] };
+	const ids = Object.fromEntries(created.map(({ as, id }) => [as, id]));
+	const [{ id, name, crossings, warnings }] = crossSlots;
+	assert.deepEqual([id, name, crossings.length, warnings], [ids.cross, 'Cross Slots 4', 2, undefined]);
+	assert.deepEqual([crossings[0].direction, crossings[0].angle], [[0, 0, 1], 90]);
+	assert.deepEqual(crossings[0].slots, [{ body: ids.first, from: 'above', width: 2.2, depth: 20.05 }, { body: ids.rib0, from: 'below', width: 2.2, depth: 20.05 }]);
+	const volumes = () => Promise.all([ids.first, ids.rib0, ids.rib1].map(async body => (await context.run('measure', { targets: [{ body }] }) as { items: Body[] }).items[0].volume));
+	const slot = 2.2 * 20.05 * 2;
+	nearAll(await volumes(), [8_000 - 2 * slot, 6_400 - slot, 6_400 - slot]);
+	const { part } = await context.run('document', {}) as { part: { crossSlots: Crossed[] } };
+	assert.deepEqual(part.crossSlots, crossSlots);
+
+	const set = (fields: object) => build(context, [{ op: 'edit_feature', id: ids.cross, set: fields }]) as unknown as Promise<{ crossSlots: Crossed[] }>;
+	const flipped = await set({ flip: true, clearance: 0, slotRelief: { shape: 'dogbone', cutter: 1 } });
+	assert.deepEqual(flipped.crossSlots[0].crossings[0].slots.map(({ body, from }) => [body, from]), [[ids.rib0, 'above'], [ids.first, 'below']]);
+	await set({ slotRelief: null, bodies: [ids.first, ids.rib1] });
+	nearAll(await volumes(), [8_000 - 80, 6_400, 6_400 - 80]);
+	// The name of the operation stands for its first sheet.
+	const { created: [flat] } = await build(context, [{ op: 'add_feature', kind: 'flat_pattern', face: { body: ids.cross, normal: 'Y' } }]);
+	assert.equal(context.documents.project.features.find(feature => feature.id === flat.id)!.kind, 'flat_pattern');
+	for (const [fields, code, message] of [
+		[{ bodies: [ids.first] }, 'invalid_operation', /two/], [{ bodies: [ids.rib0, ids.rib1] }, 'build_failed', /cross/], [{ slotRelief: { shape: 'dogbone', cutter: 5 } }, 'build_failed', /wide|fit/],
+	] as const) {
+		await refused(context, () => set(fields), code, message);
+	}
+});
+
+test('sheets that lean get wider slots, and the answer tells the angle', async () => {
+	// Cut square, and 30° off upright, so that only one edge of it touches the plate.
+	const leaning = (degrees: number, flip = false) => {
+		const angle = degrees * Math.PI / 180;
+		return [
+			{ op: 'add_sketch', as: 'section', plane: { axis: 'YZ', offset: 20 }, geometry: [{ line: { from: [30, 2], to: [30 + 40 * Math.sin(angle), 2 + 40 * Math.cos(angle)] } }] },
+			{ op: 'add_feature', as: 'shelf', kind: 'contour_flange', sketch: '$section', length: 60, flip },
+		];
+	};
+	const context = setup();
+	const { created, tabSlots } = await build(context, [
+		{ op: 'set_sheet_rule', thickness: 2, clearance: 0.1 }, ...base, ...leaning(30),
+		{ op: 'add_feature', as: 'lock', kind: 'tab_slot', edges: { body: '$shelf', near: [50, 30, 2] }, protrusion: 2 },
+	]);
+	const ids = Object.fromEntries(created.map(({ as, id }) => [as, id]));
+	const [{ edges: [edge], warnings }] = tabSlots!;
+	const { cos, tan, PI } = Math, across = 2 / cos(PI / 6) + 2 * tan(PI / 6) + 0.2;
+	assert.deepEqual([edge.angle, edge.gap, edge.count, warnings], [60, 0, 2, undefined]);
+	nearAll([edge.length, ...edge.slot], [4 / cos(PI / 6), 10.2, across]);
+	const { items } = await context.run('measure', { targets: [{ body: ids.plate }, { body: ids.shelf }] }) as { items: Body[] };
+	nearAll(items.map(({ volume }) => volume), [12_000 - 2 * 10.2 * across * 2, 4_800 + 2 * 10 * 2 * 4 / cos(PI / 6)]);
+
+	const flat = setup();
+	await build(flat, [{ op: 'set_sheet_rule', thickness: 2, clearance: 0.1 }, ...base, ...leaning(70)]);
+	const sunk = setup();
+	await refused(sunk, () => build(sunk, [{ op: 'set_sheet_rule', thickness: 2 }, ...base, ...leaning(30, true), lock]), 'invalid_operation', /runs into the wall already/);
+	const shelfId = flat.documents.project.features.at(-1)!.id;
+	await refused(flat, () => build(flat, [{ op: 'add_feature', kind: 'tab_slot', edges: { body: shelfId, near: [50, 30, 2] } }]), 'invalid_operation', /20\.0°.*at least 30°/);
 });
 
 test('what tabs cannot be made of is refused with its reason', async () => {

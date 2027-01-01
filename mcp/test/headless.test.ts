@@ -89,6 +89,17 @@ test('without a browser, a shelf locks in a plate with the clearance of the rule
 	assert.equal(await version(), expectedVersion);
 });
 
+test('without a browser, two sheets that cross slide into each other', options, async context => {
+	const { edit, ok } = await start(context, folderOf(context));
+	const { example } = (await ok('describe_operations', { kinds: ['cross_slot'] })).kinds.cross_slot;
+	const report = await edit(example);
+	const [{ crossings: [crossing] }] = report.crossSlots;
+	const [first, second] = report.bodies.added;
+	assert.deepEqual(crossing.slots, [{ body: first.id, from: 'above', width: 2.2, depth: 20.05 }, { body: second.id, from: 'below', width: 2.2, depth: 20.05 }]);
+	near(first.volume, 8_000 - 2.2 * 20.05 * 2);
+	near(second.volume, 6_400 - 2.2 * 20.05 * 2);
+});
+
 test('without a browser, a part is built, changed, undone, saved and opened again', options, async context => {
 	const folder = folderOf(context);
 	const { client, call, ok, edit } = await start(context, folder);

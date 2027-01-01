@@ -7,6 +7,7 @@ use serde::Serialize;
 use solidcore_ops::boolean::{boolean, union_all};
 use solidcore_ops::history::{Made, recorded_into};
 use solidcore_ops::{Body, BooleanOp, Error};
+use solidcore_record::Vec3;
 
 use super::naming::finish_body;
 use super::sheet_metal::{Names, label, volume};
@@ -16,10 +17,10 @@ use super::{BodyId, BodyKind, ModelBody, Part};
 use crate::model::at;
 use crate::sheet_metal::flange::Site;
 use crate::sheet_metal::sites;
-use crate::sheet_metal::tab_slot::{self, Block, CLEAR, Facing, Flaw, Row, Walls};
+use crate::sheet_metal::tab_slot::{self, Beside, Block, CLEAR, Facing, Flaw, Row, Walls};
 
 const TWICE: &str = "An edge can only be selected once.";
-const NOT_SOLID: &str = "Tabs and slots need solid sheets, not surfaces.";
+pub(super) const NOT_SOLID: &str = "Tabs and slots need solid sheets, not surfaces.";
 const ONE_SHEET: &str = "Walls of one sheet need a gap and a clearance of at least 0.01 mm between them, or they become one and cannot be laid flat.";
 const SLOTS_MEET: &str =
     "Two of the slots run into each other. Change their width, number or offsets.";
@@ -41,14 +42,20 @@ pub(crate) struct JointMade {
     pub wall: FacePick,
     /// The end of the edge that the first offset is from.
     pub start: [f64; 3],
+    /// How long the edge is, and the ways along it from there and out of the sheet.
+    pub edge: f64,
+    pub along: [f64; 3],
+    pub out: [f64; 3],
     pub count: u32,
     pub width: f64,
     /// How far the tabs come out of the edge.
     pub length: f64,
-    /// Along the edge and across it.
+    /// Along the edge and across it, on the wall.
     pub slot: [f64; 2],
-    /// From the edge to the wall.
+    /// From the narrow side of the sheet to the wall, where it is closest.
     pub gap: f64,
+    /// Between the sheet and the wall, in degrees.
+    pub angle: f64,
 }
 
 /// The bodies with tabs and slots, and how many of the joints were not found.
@@ -59,31 +66,39 @@ pub(super) struct TabSlotted {
 }
 
 /// A tab or a slot, and the place of it among those of the step.
-struct Piece<'a> {
-    site: &'a Site,
-    block: Block,
+pub(super) struct Piece {
+    /// What the block is laid out from.
+    pub site: Site,
+    pub block: Block,
     /// Names its faces, if the edge has a name.
-    name: Option<String>,
+    pub name: Option<String>,
     /// How a message calls it.
-    called: String,
+    pub called: String,
+    /// Whether nothing else may be cut into, such as a hole.
+    pub strict: bool,
 }
 
 /// What a body gets.
 #[derive(Default)]
-struct Changes<'a> {
-    slots: Vec<Piece<'a>>,
-    tabs: Vec<Piece<'a>>,
+pub(super) struct Changes {
+    pub slots: Vec<Piece>,
+    pub tabs: Vec<Piece>,
 }
 
 impl Part {
     pub(super) fn take_tab_slot(&mut self, id: u32, made: TabSlotted) {
-        for body in made.bodies {
+        self.replace_bodies(made.bodies);
+        self.tab_slots.insert(id, made.made);
+    }
+
+    /// Puts bodies in the place of those with the same ids. A preview has none yet.
+    pub(super) fn replace_bodies(&mut self, bodies: Vec<ModelBody>) {
+        for body in bodies {
             match self.bodies.iter_mut().find(|slot| slot.id == body.id) {
                 Some(slot) => *slot = body,
                 None => self.bodies.push(body),
             }
         }
-        self.tab_slots.insert(id, made.made);
     }
 
     /// The bodies with tabs and slots, or none when none of the joints is still there.
@@ -98,8 +113,7 @@ impl Part {
         let mut read = BTreeMap::new();
         let mut changes = BTreeMap::<BodyId, Changes>::new();
         let mut joints = Vec::new();
-        // The thinnest strip left beside a slot, and the least distance to a bend.
-        let (mut strip, mut bend) = (None::<f64>, None::<f64>);
+        let mut least = Beside::default();
         for (index, (joint, site)) in step.joints.iter().zip(&places).enumerate() {
             let Some(site) = site else {
                 continue;
@@ -110,7 +124,7 @@ impl Part {
             };
             let source = joint.edge.body;
             let clear = if sizes.make.slots() {
-                facing.gap.min(sizes.clearance)
+                facing.gap.min(facing.clear(sizes.clearance))
             } else {
                 facing.gap
             };
@@ -124,49 +138,60 @@ impl Part {
                 )),
                 _ => None,
             };
+            if sizes.make.slots() {
+                least.take(&Beside {
+                    strip: row.strip(sizes, facing.thickness),
+                    ..Beside::default()
+                });
+            }
             for (place, center) in row.centers().enumerate() {
-                let [tab, slot] = Block::tab_and_slot(site, sizes, &row, &facing, center)?;
-                let piece = |block, kind: &str| Piece {
-                    site,
+                let [tab, slot] = Block::tab_and_slot(site, sizes, &row, &facing, place, center)?;
+                let piece = |block, site: &Site, kind: &str| Piece {
+                    site: site.clone(),
                     block,
                     name: edge.as_ref().map(|edge| format!("{edge}/{kind}:{place}")),
                     called: match step.joints.len() {
                         1 => format!("Slot {}", place + 1),
                         _ => format!("Slot {} of edge {}", place + 1, index + 1),
                     },
+                    strict: true,
                 };
                 if sizes.make.slots() {
-                    let piece = piece(slot, "slot");
+                    let piece = piece(slot, &facing.site, "slot");
                     let walls = walls_of(&mut read, self.body(wall.body)?)?;
-                    if !walls.even(site, &facing, &slot)? {
+                    if !walls.even(&facing, &slot)? {
                         return Err(format!(
                             "{} is where the wall has another thickness.",
                             piece.called
                         ));
                     }
-                    let beside = walls.beside(site, &facing, &slot)?;
+                    let beside = walls.beside(&facing, &slot)?;
                     if beside.bent {
                         return Err(format!("{} {}.", piece.called, Flaw::Cuts.message()));
                     }
-                    for (least, found) in [(&mut strip, beside.strip), (&mut bend, beside.bend)] {
-                        *least = (*least).into_iter().chain(found).reduce(f64::min);
-                    }
+                    least.take(&beside);
                     changes.entry(wall.body).or_default().slots.push(piece);
                 }
                 if sizes.make.tabs() {
                     let tabs = &mut changes.entry(source).or_default().tabs;
-                    tabs.push(piece(tab, "tab"));
+                    tabs.push(piece(tab, site, "tab"));
                 }
             }
+            let length = facing.length(sizes);
+            let [from, to] = facing.across(site, length);
             joints.push(JointMade {
                 joint: index,
                 wall,
-                start: [site.origin.x, site.origin.y, site.origin.z],
+                start: array(site.origin),
+                edge: site.length,
+                along: array(site.along),
+                out: array(site.out),
                 count: row.count,
                 width: row.width,
-                length: facing.gap + facing.thickness + sizes.protrusion,
-                slot: [row.width, site.thickness].map(|size| size + 2.0 * sizes.clearance),
+                length,
+                slot: [row.width, to - from].map(|size| size + 2.0 * sizes.clearance),
                 gap: facing.gap,
+                angle: facing.angle(),
             });
         }
         if joints.is_empty() {
@@ -175,23 +200,18 @@ impl Part {
 
         let mut bodies = Vec::with_capacity(changes.len());
         for (id, changes) in changes {
-            bodies.push(self.body(id)?.with_tabs_and_slots(step.id, &changes)?);
-        }
-        let mut warnings = Vec::new();
-        if let Some(strip) = strip {
-            warnings.push(format!(
-                "Only {strip:.2} mm of the wall is left beside a slot, less than its thickness."
-            ));
-        }
-        if let Some(bend) = bend {
-            warnings.push(format!(
-                "A slot is {bend:.2} mm from a bend. Bending may warp it."
-            ));
+            bodies.push(
+                self.body(id)?
+                    .with_tabs_and_slots(step.id, &changes, SLOTS_MEET)?,
+            );
         }
         Ok(Some(TabSlotted {
             bodies,
             missing: step.joints.len() - joints.len(),
-            made: TabSlotMade { joints, warnings },
+            made: TabSlotMade {
+                joints,
+                warnings: least.warnings("wall"),
+            },
         }))
     }
 
@@ -273,8 +293,12 @@ impl Part {
     }
 }
 
+pub(super) fn array(vector: Vec3) -> [f64; 3] {
+    [vector.x, vector.y, vector.z]
+}
+
 /// The body read for its walls, once for all the joints.
-fn walls_of<'a, 'b>(
+pub(super) fn walls_of<'a, 'b>(
     read: &'b mut BTreeMap<BodyId, Walls<'a>>,
     body: &'a ModelBody,
 ) -> Result<&'b mut Walls<'a>, String> {
@@ -285,20 +309,25 @@ fn walls_of<'a, 'b>(
 }
 
 impl ModelBody {
-    /// This sheet with slots cut in it, and then tabs added.
-    fn with_tabs_and_slots(&self, feature: u32, changes: &Changes) -> Result<ModelBody, String> {
+    /// This sheet with slots cut in it, and then tabs added. `meet` says that slots overlap.
+    pub(super) fn with_tabs_and_slots(
+        &self,
+        feature: u32,
+        changes: &Changes,
+        meet: &str,
+    ) -> Result<ModelBody, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read the sheet"))?;
         let run = Label::next_run();
         let mut names = Names::new();
-        let mut build = |pieces: &[Piece], slot: bool| -> Result<Vec<Body>, String> {
+        let mut build = |pieces: &[Piece]| -> Result<Vec<Body>, String> {
             pieces
                 .iter()
                 .map(|piece| {
-                    let body = piece.block.body(piece.site)?;
+                    let body = piece.block.body(&piece.site)?;
                     if let Some(name) = &piece.name {
-                        label(&body, run, &mut names, |_, normal, _| {
-                            let role = tab_slot::role(piece.site, normal, slot)?;
+                        label(&body, run, &mut names, |point, normal, _| {
+                            let role = piece.block.role(&piece.site, point, normal)?;
                             let key = FaceKey {
                                 feature,
                                 role: format!("{name}/{role}"),
@@ -311,9 +340,11 @@ impl ModelBody {
                 })
                 .collect()
         };
-        let cutters = build(&changes.slots, true)?;
-        let tabs = build(&changes.tabs, false)?;
-        let size = |pieces: &[Piece]| -> f64 { pieces.iter().map(|p| p.block.volume()).sum() };
+        let cutters = build(&changes.slots)?;
+        let tabs = build(&changes.tabs)?;
+        let size = |pieces: &[Piece]| -> Result<f64, String> {
+            pieces.iter().map(|piece| piece.block.volume()).sum()
+        };
         let whole = volume(base)?;
         let near = 1e-6 * whole.max(1.0);
 
@@ -331,14 +362,14 @@ impl ModelBody {
             union_all(std::iter::once(sheet).chain(tabs).collect())
         })
         .map_err(at("Make tabs and slots"))?;
-        if (whole - kept - size(&changes.slots)).abs() > near {
+        if (whole - kept - size(&changes.slots)?).abs() > near {
             // Something is amiss with a slot, or it is open at a side of the wall.
             let taken = self.taken(&changes.slots)?;
             if (whole - kept - taken).abs() > near {
-                return Err(SLOTS_MEET.into());
+                return Err(meet.into());
             }
         }
-        if (volume(&body)? - kept - size(&changes.tabs)).abs() > near {
+        if (volume(&body)? - kept - size(&changes.tabs)?).abs() > near {
             return Err(TABS_RUN_IN.into());
         }
         let mut body = finish_body(self.id, body, Some((self, &history)), feature, &[])?;
@@ -351,9 +382,11 @@ impl ModelBody {
         let mut taken = 0.0;
         for slot in slots {
             let sheet = self.solid.body.copy().map_err(at("Copy the sheet"))?;
-            let piece = boolean(sheet, slot.block.body(slot.site)?, BooleanOp::Intersect)
+            let piece = boolean(sheet, slot.block.body(&slot.site)?, BooleanOp::Intersect)
                 .map_err(at("Measure a slot"))?;
-            if let Some(flaw) = slot.block.flaw(slot.site, piece.as_ref())? {
+            if slot.strict
+                && let Some(flaw) = slot.block.flaw(&slot.site, piece.as_ref())?
+            {
                 return Err(format!("{} {}.", slot.called, flaw.message()));
             }
             taken += piece.as_ref().map_or(Ok(0.0), volume)?;

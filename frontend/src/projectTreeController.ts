@@ -25,7 +25,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
 	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'references' | 'sections' | 'selectTreeTarget'
-	| 'selectedBody' | 'selectedSketch' | 'sheetRules' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
+	| 'selectedBody' | 'selectedSketch' | 'sheetRules' | 'sheetTools' | 'crossSlots' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
 	| 'extrusion' | 'revolution' | 'flatPatterns' | 'nests' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
 	| 'checkpoint' | 'history' | 'updateHistoryButtons'
@@ -472,7 +472,7 @@ export class ProjectTreeController {
 			|| (this.workspace.tool === 'scale' && Boolean(this.workspace.scaleToolController.scaleEdit?.bodies.includes(id)))
 			|| (this.workspace.tool === 'align' && Boolean(this.workspace.alignToolController.alignEdit?.bodies.includes(id)))
 			|| this.workspace.sheetTools.hasBody(id) || this.workspace.trimTool.hasBody(id)
-			|| this.workspace.boundaryFill.hasBody(id)
+			|| this.workspace.boundaryFill.hasBody(id) || this.workspace.crossSlots.bodies.includes(id)
 			|| this.workspace.splitBodyToolController.selection().some(pick => pick.body === id)
 			|| (this.workspace.removeToolController.removeEdit?.selection ?? this.workspace.sceneSelection).some(pick => pick.body === id);
 	}

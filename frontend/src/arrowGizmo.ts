@@ -252,7 +252,7 @@ export function createArrowGizmo(
 			const [near, far] = anchor === 'tail' ? [ends.tail, ends.tip] : [ends.tip, ends.tail];
 			const farScreen = projectPoint(camera, far, width, height);
 			if (farScreen) placePillPast(pill, `${label ? `${label} ` : ''}${formatDistance(value)} mm`, projectPoint(camera, near, width, height), farScreen, [10, 8], isActive(index));
-			if (index) pill.keepOff(views[index - 1].pill);
+			pill.keepOff(...views.slice(0, index).map(view => view.pill));
 		}
 		root.updateMatrixWorld(true);
 	}

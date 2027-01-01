@@ -46,6 +46,7 @@ export function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'flange') return `Flange ${index + 1}`;
 	if (feature.kind === 'hem') return `Hem ${index + 1}`;
 	if (feature.kind === 'tab_slot') return `Tab & Slot ${index + 1}`;
+	if (feature.kind === 'cross_slot') return `Cross Slots ${index + 1}`;
 	if (feature.kind === 'bend') return `Bend ${index + 1}`;
 	if (feature.kind === 'unfold') return `Unfold ${index + 1}`;
 	if (feature.kind === 'refold') return `Refold ${index + 1}`;

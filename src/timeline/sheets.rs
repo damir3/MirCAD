@@ -85,6 +85,11 @@ impl Part {
             part.take_tab_slot(step.id, made);
             return Ok(part);
         }
+        if let Step::CrossSlot(step) = step {
+            let (bodies, made) = self.cross_slot(step)?;
+            part.take_cross_slots(step.id, bodies, made);
+            return Ok(part);
+        }
         if let Step::Bend(step) = step {
             let (body, frame) = self.bend(step)?;
             part.bodies.push(body);

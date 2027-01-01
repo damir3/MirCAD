@@ -793,6 +793,13 @@ mod browser {
                 .map_err(js_error)
         }
 
+        /// What Cross Slots made, its crossings, sizes and warnings; `null` if nothing.
+        pub fn cross_slot(&self, id: u32) -> Result<String, JsError> {
+            serde_json::to_string(&self.part()?.cross_slots.get(&id))
+                .map_err(model::at("Write slots"))
+                .map_err(js_error)
+        }
+
         /// Why a Flat Pattern preview has no body: a message and the faces of the sheet it is
         /// about; `null` if it has one.
         pub fn flat_trouble(&self) -> Result<String, JsError> {

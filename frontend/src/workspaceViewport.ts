@@ -200,7 +200,7 @@ export class WorkspaceViewport {
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 					: feature.kind === 'align'
 						? (feature.createCopy ? [feature.id] : feature.bodies)
-					: feature.kind === 'scale'
+					: feature.kind === 'scale' || feature.kind === 'cross_slot'
 						? feature.bodies
 					: feature.kind === 'split_body'
 						? feature.bodies
