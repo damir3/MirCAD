@@ -3540,7 +3540,9 @@ button.mircad-ordered-label {
   background: color-mix(in srgb, var(--cad-blue) 10%, transparent);
 }
 
+/* Without min-width a fieldset is at least as wide as its content, and long names push the quantities out. */
 .nest-parts {
+  min-width: 0;
   margin: 0 0 8px;
   padding: 0;
   border: 0;
@@ -3553,20 +3555,19 @@ button.mircad-ordered-label {
 }
 
 #nest-parts {
-  max-height: 180px;
+  max-height: 228px;
   overflow: auto;
 }
 
 .nest-part {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 60px;
   align-items: center;
-  gap: 8px;
-  padding: 2px 0;
+  column-gap: 8px;
+  padding: 3px 0;
 }
 
 .nest-part-name {
-  flex: 1;
-  min-width: 0;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
@@ -3576,15 +3577,16 @@ button.mircad-ordered-label {
 }
 
 .nest-part-size {
+  grid-row: 2;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .nest-part .mircad-field {
-  flex: none;
-  width: 60px;
+  grid-area: 1 / 2 / span 2;
+  width: 100%;
   font-size: 12px;
   text-align: right;
 }

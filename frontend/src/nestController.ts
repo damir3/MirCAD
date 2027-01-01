@@ -168,7 +168,7 @@ export class NestController {
 		if (workspace.tool !== 'nest' || workspace.documents.isOpening) return this.close();
 		for (const { pattern, name, size } of this.rows) {
 			const flat = this.pattern(pattern);
-			name.textContent = workspace.bodyName(pattern);
+			name.textContent = name.title = workspace.bodyName(pattern);
 			size.textContent = flat ? `${flatSize(flat).map(side => shown(side, 1)).join(' × ')} T${shown(flat.thickness, 3)}` : 'Not built';
 		}
 		const ready = this.ready();
