@@ -1,11 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M1.5 16.2L9 12L22.5 16.9L15 21.1Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
-  <path d="M1.5 16.2L15 21.1V23L1.5 18.1Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
-  <path d="M15 21.1L22.5 16.9V18.8L15 23Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
-  <path d="M1.5 16.2L9 12L22.5 16.9V18.8L15 23L1.5 18.1ZM1.5 16.2L15 21.1L22.5 16.9M15 21.1V23" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M6.3 15.6L7.9 14.7L10.9 15.8L9.3 16.7ZM13.1 18.1L14.7 17.2L17.7 18.3L16.1 19.2Z" fill="var(--cad-icon-stroke, #2f4054)"/>
-  <path d="M5 1.9L6.6 1L19.9 5.8L18.3 6.7Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
-  <path d="M5 1.9L18.3 6.7V13.5L16.1 12.7V15.6L13.1 14.5V11.6L9.3 10.3V13.2L6.3 12.1V9.2L5 8.7Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
-  <path d="M18.3 6.7L19.9 5.8V12.6L18.3 13.5Z" fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
-  <path d="M5 1.9L6.6 1L19.9 5.8V12.6L18.3 13.5L16.1 12.7V15.6L13.1 14.5V11.6L9.3 10.3V13.2L6.3 12.1V9.2L5 8.7ZM5 1.9L18.3 6.7L19.9 5.8M18.3 6.7V13.5" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1.25 17L6.75 12L22.75 16L17.25 21Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M1.25 17L17.25 21V23L1.25 19Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M17.25 21L22.75 16V18L17.25 23Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M1.25 17L6.75 12L22.75 16V18L17.25 23L1.25 19ZM1.25 17L17.25 21L22.75 16M17.25 21V23"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4.6 16.3L6.9 14.25L11 15.3L8.7 17.35ZM12.1 18.2L14.4 16.15L18.5 17.2L16.2 19.25Z" fill="var(--cad-icon-stroke, #2f4054)"/>
+  <path d="M3 2.5L5 1L20 4.75L18 6.25Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M3 2.5L18 6.25V11.75L16 11.25V14.75L12.5 13.875V10.375L8.5 9.375V12.875L5 12V8.5L3 8Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <path d="M18 6.25L20 4.75V10.25L18 11.75ZM16 11.25L18 11.75V13.25L16 14.75ZM8.5 9.375L10.5 9.875V11.375L8.5 12.875Z" fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
+  <path d="M3 2.5L5 1L20 4.75V10.25L18 11.75V13.25L16 14.75L12.5 13.875V10.375L10.5 9.875V11.375L8.5 12.875L5 12V8.5L3 8ZM3 2.5L18 6.25L20 4.75M18 6.25V11.75L16 11.25V14.75M12.5 10.375L8.5 9.375V12.875"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

@@ -1,3 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M2 4H22V12H19.14V20H16.29V12H13.43V20H10.57V12H7.71V20H4.86V12H2Z" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M2 4H22V12H2Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M2 12H6V20H2ZM10 12H14V20H10ZM18 12H22V20H18Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M2 4H22V20H18V12H14V20H10V12H6V20H2Z" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M2.5 12H5.5M10.5 12H13.5M18.5 12H21.5" stroke-dasharray="2 2" stroke="var(--cad-icon-axis, #7d8f9f)" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>
