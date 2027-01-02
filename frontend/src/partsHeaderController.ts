@@ -8,7 +8,13 @@ import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 /** An entry of the workspace selector. Model, Surface and Sheet Metal show the same part with other tools. */
 export type WorkspaceChoice = 'model' | 'surface' | 'sheet' | 'assembly' | 'manufacture';
 
-const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', sheet: 'Sheet Metal', assembly: 'Assembly', manufacture: 'Manufacture' };
+const workspaces = {
+	model: { label: 'Model', icon: 'box' },
+	surface: { label: 'Surface', icon: 'surface' },
+	sheet: { label: 'Sheet Metal', icon: 'flange' },
+	assembly: { label: 'Assembly', icon: 'assembly' },
+	manufacture: { label: 'Manufacture', icon: 'camMachine' },
+} as const satisfies Record<WorkspaceChoice, { label: string; icon: keyof typeof mircadIcons }>;
 
 export interface PartsHeaderElements {
 	mode: HTMLButtonElement;
@@ -55,7 +61,12 @@ export class PartsHeaderController {
 		const name = this.workspace.documents.activePartName;
 		setBlocked(this.elements.mode, blocked, 'Workspace');
 		setBlocked(this.elements.picker, blocked, `Part: ${name}`);
-		const label = workspaceLabels[this.workspace.mode()];
+		const { label, icon } = workspaces[this.workspace.mode()];
+		const symbol = this.elements.mode.querySelector<HTMLElement>('.mircad-header-select-icon')!;
+		if (symbol.dataset.icon !== icon) {
+			symbol.dataset.icon = icon;
+			symbol.innerHTML = mircadIcons[icon];
+		}
 		this.elements.mode.querySelector('.mircad-header-select-label')!.textContent = label;
 		this.elements.mode.setAttribute('aria-label', `Workspace: ${label}`);
 		this.elements.name.textContent = name;
@@ -75,11 +86,12 @@ export class PartsHeaderController {
 			anchorEl: this.elements.mode,
 			label: 'Workspace',
 			focusFirst: true,
-			items: (['model', 'surface', 'sheet', 'assembly', 'manufacture'] as const).map(mode => ({
+			selectedId: this.workspace.mode(),
+			items: (Object.keys(workspaces) as WorkspaceChoice[]).map(mode => ({
 				kind: 'action' as const,
 				id: mode,
-				label: workspaceLabels[mode],
-				icon: this.workspace.mode() === mode ? mircadIcons.check : '',
+				label: workspaces[mode].label,
+				icon: mircadIcons[workspaces[mode].icon],
 				onSelect: () => { if (this.workspace.mode() !== mode) this.workspace.setMode(mode); },
 			})),
 		});

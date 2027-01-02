@@ -63,7 +63,7 @@
 @media (min-width: 1000px) {
   #model-shell .cad-header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(110px, 100% - 980px, 32%) minmax(0, 1fr);
+    grid-template-columns: minmax(520px, 1fr) clamp(110px, 100% - 1040px, 32%) minmax(0, 1fr);
   }
 
   #model-shell .header-actions {
@@ -1881,6 +1881,10 @@ select.mircad-field {
 .mircad-icon-field[aria-expanded="true"],
 .mircad-icon-field:focus-visible {
   outline: 1px solid var(--cad-blue);
+}
+
+.mircad-option-menu {
+  min-width: 172px;
 }
 
 .mircad-icon-field svg,

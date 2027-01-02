@@ -24,7 +24,7 @@ export function bindIconMenu(field: HTMLButtonElement, menu: ContextMenu, label:
 		const bounds = field.getBoundingClientRect();
 		menu.open({
 			anchorEl: field, x: bounds.left, y: bounds.bottom + 4, label, focusFirst: true,
-			selectedId: field.value, items: choices(),
+			selectedId: field.value, matchField: true, items: choices(),
 		});
 	};
 }

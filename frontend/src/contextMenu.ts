@@ -34,8 +34,10 @@ export interface ContextMenuOpenOptions {
 	items: readonly ContextMenuEntry[];
 	label?: string;
 	anchorEl?: HTMLElement | null;
-	/** Open as a single-choice field menu with this action selected. */
+	/** Open as a single-choice menu with this action selected. */
 	selectedId?: string;
+	/** Match the field's minimum width and align to its right edge. */
+	matchField?: boolean;
 	highlightEl?: HTMLElement | null;
 	focusFirst?: boolean;
 }
@@ -95,8 +97,8 @@ export class ContextMenu {
 		if (options.label) this.menu.setAttribute('aria-label', options.label);
 		else this.menu.removeAttribute('aria-label');
 
-		const field = options.selectedId !== undefined ? this.anchorEl : null;
-		this.menu.classList.toggle('mircad-option-menu', Boolean(field));
+		const field = options.matchField ? this.anchorEl : null;
+		this.menu.classList.toggle('mircad-option-menu', options.selectedId !== undefined);
 		this.menu.style.minWidth = field ? `${field.offsetWidth}px` : '';
 		const buttons: HTMLButtonElement[] = [];
 		const nodes: HTMLElement[] = [];
@@ -117,7 +119,7 @@ export class ContextMenu {
 				btn.setAttribute('role', 'menuitem');
 				btn.setAttribute('aria-haspopup', 'menu');
 				btn.setAttribute('aria-expanded', 'false');
-			} else if (field) {
+			} else if (options.selectedId !== undefined) {
 				btn.setAttribute('role', 'menuitemradio');
 				btn.setAttribute('aria-label', entry.label);
 				btn.setAttribute('aria-checked', String(entry.id === options.selectedId));
