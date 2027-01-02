@@ -17,6 +17,7 @@
   --cad-icon-axis: #7d8f9f;
   --cad-icon-op-cut: #fecaca;
   --cad-icon-op-intersect: #fef9c3;
+  --mircad-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%230f172a' stroke-width='1.5'%3E%3Cpath d='m.9.6 4.1 4.1L9.1.6'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="dark"] {
@@ -31,6 +32,7 @@
   --cad-icon-axis: #94a3b8;
   --cad-icon-op-cut: #7f3d42;
   --cad-icon-op-intersect: #665e32;
+  --mircad-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23e2e8f0' stroke-width='1.5'%3E%3Cpath d='m.9.6 4.1 4.1L9.1.6'/%3E%3C/svg%3E");
 }
 
 #model-shell {
@@ -89,7 +91,7 @@
 .mircad-header-select {
   gap: 6px;
   max-width: 220px;
-  padding-inline: 10px 6px;
+  padding-inline: 10px 7px;
 }
 
 .mircad-header-select-label {
@@ -111,15 +113,20 @@
   height: 16px;
 }
 
+/* The same arrow as in lists: 10px wide, without the margins of the icon. */
 .mircad-header-select-chevron {
   display: inline-flex;
   flex: none;
-  color: var(--text-secondary);
+  margin: -5px;
+  margin-left: -3px;
 }
 
 .mircad-header-select-chevron svg {
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.8;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
 }
 
 .mircad-header-rename {
@@ -1383,6 +1390,16 @@ dialog button:disabled {
   color: var(--text-primary);
   font: inherit;
   user-select: text;
+}
+
+/* The browser's own arrow touches the border, so lists draw the one of .mircad-icon-field. */
+select.mircad-field {
+  padding-right: 22px;
+  appearance: none;
+  background-image: var(--mircad-select-arrow);
+  background-position: right 7px center;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
 }
 
 .mircad-unit-input {
