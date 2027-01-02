@@ -53,7 +53,11 @@ MirCAD finds bends by their geometry, so Flat Pattern and Unfold also work on a 
 ## Assemblies
 
 - **Parts and components.** Keep several parts in one document and switch between them in the header. In the **Assembly** workspace, place parts as components, then move, align, ground, suppress, or isolate them. Editing a part updates every component that uses it. Copy or move bodies into new parts, replace a component's part, or insert parts and whole assemblies from another file.
-- **Joints and motion.** Connect components with rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints, or hold them together in rigid groups. Drag components to move them within their joints, and a mechanism follows the point you hold; hold Alt to move one joint only. Set limits and rest positions, and animate a joint. Motion links make one joint drive another by a ratio, as in a gear train or a rack and pinion.
+- **Joints and motion.** Connect components with rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints, or hold them together in rigid groups. Set limits and rest positions, and animate a joint. Motion links make one joint drive another by a ratio, as in a gear train or a rack and pinion.
+- **Dragging.** Drag components to move them within their joints, and a mechanism follows the point you hold. A component under the pointer is blue if a drag moves it, pale blue if not, and green if it is grounded. Hold Alt, or Option on a Mac, for the rest:
+  - A component that no joint moves and that is not grounded follows the pointer, with everything fixed to it.
+  - In a mechanism, only the joint you hold moves.
+  - A joint that both turns and slides makes its other motion: a cylindrical or pin-slot joint slides instead of turning, and a planar one turns instead of sliding.
 - **Exploded views.** Separate components automatically or in your own steps, then play the steps or scrub through them. The assembled positions stay unchanged.
 
 ## Manufacturing
