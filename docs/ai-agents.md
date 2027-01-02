@@ -117,7 +117,7 @@ npx -y mircad-mcp@0.2.1 --headless part.mircad --root models
 
 The agent has the same tools, except `screenshot` and the picture of `simulate`. Machines that you added in your browser are not known there, so the agent describes yours or takes a typical one. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder.
 
-Source builds use Arial, Times New Roman, and Courier New for text in sketches. The npm package uses Liberation Sans, Serif, and Mono in their place, so letter outlines can differ.
+Without a browser, the server uses Liberation Sans, Serif, and Mono for text in Arial, Times New Roman, and Courier New. Letter outlines can differ from those of the fonts on your computer.
 
 ## Run from source
 

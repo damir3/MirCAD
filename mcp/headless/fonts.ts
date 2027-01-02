@@ -1,13 +1,13 @@
 /** The sketcher's fonts, in place of its module that loads them for a page: here they are files. */
 import { parse, type Font } from 'opentype.js';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
-// The npm package ships the Liberation families. Local builds use the sketcher's fonts.
+// There is no browser to give the fonts of the computer, so the server brings a free family for each of the usual three.
 const files = new Map([
-	['arial', ['Arial', 'LiberationSans']],
-	['times new roman', ['TimesNewRoman', 'LiberationSerif']],
-	['courier new', ['CourierNew', 'LiberationMono']],
+	['arial', 'LiberationSans'],
+	['liberation sans', 'LiberationSans'],
+	['times new roman', 'LiberationSerif'],
+	['courier new', 'LiberationMono'],
 ]);
 const loaded = new Map<string, Font>();
 const key = (family: string, bold: boolean, italic: boolean) => `${family}_${bold}_${italic}`;
@@ -25,13 +25,10 @@ export function getFontSync(family = 'Arial', bold = false, italic = false): Fon
 /** Null if this very font cannot be had: only those that come with MirCAD can. */
 export async function loadFontAsync(family = 'Arial', bold = false, italic = false): Promise<Font | null> {
 	const known = getLoadedFont(family, bold, italic);
-	const names = files.get(family.toLowerCase());
-	if (known || !names) return known;
-	const [name, liberation] = names;
-	const style = `${bold ? 'Bold' : ''}${italic ? 'Italic' : ''}`;
-	const original = new URL(`./fonts/${name}${style && `-${style}`}.ttf`, import.meta.url);
-	const alternate = new URL(`./fonts/${liberation}-${style || 'Regular'}.ttf`, import.meta.url);
-	const { buffer, byteOffset, byteLength } = await readFile(existsSync(original) ? original : alternate);
+	const name = files.get(family.toLowerCase());
+	if (known || !name) return known;
+	const style = `${bold ? 'Bold' : ''}${italic ? 'Italic' : ''}` || 'Regular';
+	const { buffer, byteOffset, byteLength } = await readFile(new URL(`./fonts/${name}-${style}.ttf`, import.meta.url));
 	const font = parse(buffer.slice(byteOffset, byteOffset + byteLength) as ArrayBuffer);
 	loaded.set(key(family, bold, italic), font);
 	return font;
@@ -43,3 +40,4 @@ export const isLocalFontAccessSupported = () => false;
 export const querySystemFonts = async (): Promise<never[]> => [];
 export const loadFontFromFile = () => Promise.reject(new Error('There is no page to load a font for.'));
 export function setOnFontLoaded(): void {}
+export function requestFont(): void {}

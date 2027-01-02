@@ -45,6 +45,7 @@ export function thirdPartyNotices({ packages: more = [], folder = root, pictures
 	// Three.js has the simplifier of meshoptimizer among its addons.
 	for (const name of [...Object.keys(dependencies), 'meshoptimizer']) includePackage(name, root);
 	include('SVG Sketcher', join(root, 'vendor/svg-sketcher/LICENSE'));
+	include('Liberation fonts', join(root, 'vendor/svg-sketcher/public/fonts/Liberation-OFL.txt'));
 
 	// The same revisions that Cargo used for the WASM builds, including SolidCore's upstream notices.
 	const packages = [...new Map(crates.flatMap(packagesOf).map(pkg => [pkg.id, pkg])).values()];

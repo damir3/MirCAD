@@ -23,12 +23,12 @@ async function ensureKernels(): Promise<void> {
 	await initModel({ module_or_path: file('web/pkg/mircad_kernel_bg.wasm') });
 	await initSketcher({ module_or_path: file('dist/sketcher/kernel/sketcher_wasm_bg.wasm') });
 	setGeometryKernel(createWasmGeometryKernel(sketcherBindings as never));
-	await loadFontFromFile(new Blob([file('vendor/svg-sketcher/public/fonts/Arial.ttf')]), 'Arial');
+	await loadFontFromFile(new Blob([file('vendor/svg-sketcher/public/fonts/LiberationSans-Regular.ttf')]));
 	initialized = true;
 }
 
 /** An 8 mm text centred 20 up, in a sketch with a 60×2 bar below it if `bar`. */
-function textSketch(text: string, { fontFamily = 'Arial', bar = false, mirrored = false } = {}): SketchState {
+function textSketch(text: string, { fontFamily = 'Liberation Sans', bar = false, mirrored = false } = {}): SketchState {
 	const doc = new SketchDocument();
 	const corners = [[-40, 26], [40, 26], [40, 14], [-40, 14]].map(([x, y]) => doc.addPoint({ x, y }, false).id);
 	doc.addText({

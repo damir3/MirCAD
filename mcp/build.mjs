@@ -59,7 +59,11 @@ async function buildHeadless(folder) {
 	mkdirSync(outdir, { recursive: true });
 	await build({ ...options, entryPoints: ['headless/host.ts', 'headless/modelWorker.ts', 'headless/camWorker.ts', 'headless/simWorker.ts'], outdir, plugins: [headlessPlugin, integrationPlugin] });
 	for (const [name, path] of Object.entries(assets)) copyFileSync(path, join(outdir, name));
-	if (!packing) cpSync(join(app, 'vendor/svg-sketcher/public/fonts'), join(outdir, 'fonts'), { recursive: true });
+	const fonts = join(root, 'node_modules/@pages-js/fonts/fonts');
+	rmSync(join(outdir, 'fonts'), { recursive: true, force: true });
+	for (const file of readdirSync(fonts)) {
+		if (file.startsWith('Liberation')) cpSync(join(fonts, file), join(outdir, 'fonts', file));
+	}
 	return true;
 }
 

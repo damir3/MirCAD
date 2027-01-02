@@ -26,4 +26,4 @@ Personal use, internal business use, paid design work and sales of the resulting
 
 For commercial licensing, contact [Damir Sagidullin](mailto:damir3@gmail.com).
 
-The MirCAD editor remains under Apache 2.0. See `dist/LICENSE-APACHE-2.0` and `dist/THIRD-PARTY-NOTICES.txt` for bundled components. The npm package uses Liberation Sans, Serif and Mono for sketch text under the SIL Open Font License in `dist/headless/fonts/Liberation-OFL.txt`. Letter outlines can differ from the editor.
+The MirCAD editor remains under Apache 2.0. See `dist/LICENSE-APACHE-2.0` and `dist/THIRD-PARTY-NOTICES.txt` for bundled components. The server uses Liberation Sans, Serif and Mono for sketch text under the SIL Open Font License in `dist/headless/fonts/Liberation-OFL.txt`. The editor has only Liberation Sans and takes other fonts from the computer, so letter outlines can differ.

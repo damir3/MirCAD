@@ -297,12 +297,15 @@ test('without a browser, a text in a sketch has its own font, and a missing font
 			expectedVersion: await version(), label: 'Letter', operations: [{ op: 'add_feature', kind: 'extrusion', profile: { sketch: 1 }, depth: 2 }],
 		})).value as Value;
 	};
-	const [regular, bold, missing] = await Promise.all([
+	const [regular, bold, times, missing] = await Promise.all([
 		letter('regular.mircad', { fontFamily: 'Arial', bold: false }), letter('bold.mircad', { fontFamily: 'Arial', bold: true }),
+		letter('times.mircad', { fontFamily: 'Times New Roman', bold: false }),
 		letter('missing.mircad', { fontFamily: 'No Such Font', bold: false }),
 	]);
 	const volume = ({ bodies }: Value) => bodies.added[0].volume as number;
 	assert.ok(volume(bold) > volume(regular) * 1.2, `${volume(bold)} and ${volume(regular)}`);
+	// The H of both has nearly the same area, but not the same.
+	assert.ok(Math.abs(volume(times) - volume(regular)) > 0.1, `Times New Roman is a font of its own: ${volume(times)} and ${volume(regular)}`);
 	assert.match(missing.message, /font is not available: No Such Font/);
 });
 
