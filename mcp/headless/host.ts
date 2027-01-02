@@ -10,8 +10,14 @@ import type { CommandHost, RequestOptions } from '../src/host';
 
 /** A thread of Node as the page's worker. */
 function asWorker(thread: Thread): Worker {
-	const worker = { onmessage: undefined as ((event: { data: unknown }) => void) | undefined, postMessage: (message: unknown) => thread.postMessage(message) };
+	const worker = {
+		onmessage: undefined as ((event: { data: unknown }) => void) | undefined,
+		onerror: undefined as ((event: { message: string; preventDefault(): void }) => void) | undefined,
+		postMessage: (message: unknown, transfer?: ArrayBuffer[]) => thread.postMessage(message, transfer),
+		terminate: () => void thread.terminate(),
+	};
 	thread.on('message', data => worker.onmessage?.({ data }));
+	thread.on('error', error => worker.onerror?.({ message: error instanceof Error ? error.message : String(error), preventDefault() {} }));
 	return worker as unknown as Worker;
 }
 
@@ -25,7 +31,15 @@ export function startHeadless(log: (message: string) => void): CommandHost {
 		await startKernel({ module_or_path: await readFile(new URL('./sketcher.wasm', import.meta.url)) });
 		return bindings;
 	});
-	const document = new HeadlessDocument({ kernel, sketcher, run: randomBytes(3).toString('hex') });
+	/** They do not keep the server running, and a thread of one that nobody listens to any more ends with it. */
+	const milling = (file: string) => () => {
+		const thread = new Thread(new URL(file, import.meta.url));
+		thread.unref();
+		return asWorker(thread);
+	};
+	const document = new HeadlessDocument({
+		cam: { startPaths: milling('./camWorker.mjs'), startSimulation: milling('./simWorker.mjs') }, kernel, sketcher, run: randomBytes(3).toString('hex'),
+	});
 
 	let stopped: AgentError | undefined;
 	const waiting = new Set<(error: AgentError) => void>();

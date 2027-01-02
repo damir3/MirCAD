@@ -3,6 +3,7 @@ import { chmod, lstat, open, readdir, realpath, rename, rm, stat } from 'node:fs
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { gcodeExtensions } from '../../frontend/src/cam/gcodeExtensions';
 import { AgentError, maxFileSize } from '../../frontend/src/automation/protocol';
 
 export const documentExtensions = ['.mircad'] as const;
@@ -10,6 +11,12 @@ export const stepExtensions = ['.step', '.stp'] as const;
 export const meshExtensions = ['.stl', '.3mf'] as const;
 /** What is written of flat patterns. */
 export const flatExtensions = ['.dxf', '.csv'] as const;
+
+/** Programs of milling machines, and the sheet for whoever sets one up. */
+export const programExtensions = ['.nc', '.ngc', '.tap', '.html'] as const;
+
+/** G-code of other programs, to play it. */
+export const gcodeFiles: readonly string[] = gcodeExtensions;
 
 const listedFiles = 20;
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;

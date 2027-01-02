@@ -113,7 +113,7 @@ test('the example of a short timeline builds, and its parameters drive the patte
 });
 
 test('descriptions name what they do not have', () => {
-	assert.deepEqual(Object.keys((describeOperations() as { kinds: object }).kinds), ['sketch', 'construction', 'reference', 'assembly', 'sheet_metal', ...operationKinds]);
+	assert.deepEqual(Object.keys((describeOperations() as { kinds: object }).kinds), ['sketch', 'construction', 'reference', 'assembly', 'sheet_metal', 'milling', ...operationKinds]);
 	assert.throws(() => describeOperations(['weld']), /no description of "weld"/);
 });
 

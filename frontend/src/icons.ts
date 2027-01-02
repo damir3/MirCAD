@@ -39,6 +39,25 @@ import twoPoints from './assets/icons/axis-through-points.svg?raw';
 import edgeAxis from './assets/icons/axis-edge.svg?raw';
 import body from './assets/icons/body.svg?raw';
 import assembly from './assets/icons/assembly.svg?raw';
+import camAdaptive from './assets/icons/cam-adaptive.svg?raw';
+import camBore from './assets/icons/cam-bore.svg?raw';
+import camChamfer from './assets/icons/cam-chamfer.svg?raw';
+import camContour from './assets/icons/cam-contour.svg?raw';
+import camDrill from './assets/icons/cam-drill.svg?raw';
+import camFace from './assets/icons/cam-face.svg?raw';
+import camMachine from './assets/icons/cam-machine.svg?raw';
+import camNextOperation from './assets/icons/cam-next-operation.svg?raw';
+import camParallel from './assets/icons/cam-parallel.svg?raw';
+import camPocket from './assets/icons/cam-pocket.svg?raw';
+import camPost from './assets/icons/cam-post.svg?raw';
+import camPreviousOperation from './assets/icons/cam-previous-operation.svg?raw';
+import camProgram from './assets/icons/cam-program.svg?raw';
+import camRough from './assets/icons/cam-rough.svg?raw';
+import camSetup from './assets/icons/cam-setup.svg?raw';
+import camSimulate from './assets/icons/cam-simulate.svg?raw';
+import camTool from './assets/icons/cam-tool.svg?raw';
+import camWaterline from './assets/icons/cam-waterline.svg?raw';
+import camToolLibrary from './assets/icons/cam-tool-library.svg?raw';
 import check from './assets/icons/check.svg?raw';
 import chevronDown from './assets/icons/chevron-down.svg?raw';
 import duplicate from './assets/icons/duplicate.svg?raw';
@@ -578,6 +597,25 @@ export const mircadIcons = {
 	explode,
 	autoExplode,
 	bom,
+	camAdaptive,
+	camBore,
+	camChamfer,
+	camContour,
+	camDrill,
+	camFace,
+	camMachine,
+	camNextOperation,
+	camParallel,
+	camPocket,
+	camPost,
+	camPreviousOperation,
+	camProgram,
+	camRough,
+	camSetup,
+	camSimulate,
+	camTool,
+	camWaterline,
+	camToolLibrary,
 	box,
 	cylinder,
 	cone,

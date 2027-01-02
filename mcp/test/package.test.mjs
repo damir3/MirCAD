@@ -26,6 +26,8 @@ test('npx runs the packed server in a clean folder without network access', asyn
 	assert.equal(packed('LICENSE'), license);
 	assert.equal(packed('dist/skills/mircad/LICENSE'), license);
 	assert.equal(packed('dist/LICENSE-APACHE-2.0'), readFileSync(new URL('../../LICENSE', import.meta.url), 'utf8'));
+	const notices = packed('dist/THIRD-PARTY-NOTICES.txt');
+	for (const name of ['solidcore', 'cavalier_contours', 'static_aabb2d_index', 'three', 'fflate']) assert.ok(notices.toLowerCase().includes(name), `${name} has its notice`);
 	const client = new Client({ name: 'package-test', version: '1.0.0' });
 	await client.connect(new StdioClientTransport({
 		command: 'npx',

@@ -6,6 +6,8 @@ Set up the project as described in the [README](../README.md#development).
 
 The TypeScript frontend uses Three.js for the 3D viewport. The SolidCore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling, measurement, interference checks, STEP exchange, and tessellation for STL and 3MF export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
 
+The milling simulation in `cam/` is a separate Rust crate that does not depend on SolidCore, so its WebAssembly module stays small. It plans the toolpaths of operations, and it takes a toolpath and a stock and returns the surface that is left, how it lies to the part, and what goes wrong on the way. The frontend gives it the walls and holes of a part as lines and arcs (`frontend/src/cam/partContours.ts`), and plans in a worker of its own (`camWorker.ts`). Pockets are cleared in rings along their walls (`rings.rs`) or in layers of an even load (`peel.rs`), and every offset is checked against the walls (`region.rs`). What goes by a part of any shape gets its triangles, made finer than those that show (`frontend/src/cam/fineMesh.ts`): `ground.rs` says how low a tool can go at a place, without an error of a grid, and `heights.rs` finds lines of one height. These toolpaths take longer and have a worker of their own. The simulation runs in another one (`simWorker.ts`), which stops when the simulation closes. Programs are written in `frontend/src/cam/post/`: `dialect.ts` has what the controls differ in, and every program is read back by `reader.ts` and compared with the toolpath before it is given out.
+
 ## Development server
 
 `npm run dev` serves the 3D app and its embedded sketch editor from source. It applies CSS updates, reloads the page for TypeScript and HTML changes, and rebuilds the corresponding WebAssembly module after Rust changes.
@@ -28,7 +30,8 @@ On the first visit, the service worker caches the app, the sketch editor, and bo
 - `npm run typecheck` checks the frontend TypeScript.
 - `npm test` runs the frontend and WebAssembly integration tests. Run `npm run build` first to generate the WebAssembly files used by the tests.
 - `cargo test --locked` runs the Rust modeling tests.
-- `npm run build:kernel` builds the 3D kernel and standalone probe. Serve `web/` to run the probe in a browser.
+- `cargo test --locked` in `cam/` runs the tests of the toolpaths and the milling simulation, and `cargo run --release --example bench` there measures its speed.
+- `npm run build:kernel` builds the 3D kernel, the milling module, and the standalone probe. Serve `web/` to run the probe in a browser.
 
 The MCP server has [its own build and tests](./ai-agents.md#build-and-test).
 

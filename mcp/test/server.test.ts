@@ -19,8 +19,8 @@ test('a client connects a tab with the link and sees the document', async contex
 	const file = pairingFile(context);
 	const { client, call } = await launch(context, ['--pairing', file]);
 	const { tools } = await client.listTools();
-	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_document', 'edit_part', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'new_document', 'open_file', 'read_reference', 'save_copy', 'screenshot', 'set_view', 'try_motion', 'undo_redo']);
-	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_document', 'edit_part', 'export_model', 'new_document', 'open_file', 'save_copy', 'set_view', 'undo_redo']);
+	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_cam', 'edit_document', 'edit_part', 'export_gcode', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'new_document', 'open_file', 'read_reference', 'save_copy', 'screenshot', 'set_view', 'simulate', 'try_motion', 'undo_redo']);
+	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_cam', 'edit_document', 'edit_part', 'export_gcode', 'export_model', 'new_document', 'open_file', 'save_copy', 'set_view', 'undo_redo']);
 
 	const before = await call('get_status');
 	assert.equal(before.isError, false);
@@ -236,4 +236,47 @@ test('files go through the server, in the allowed folders only', async context =
 	assert.equal((await call('save_copy', { path: 'copy.mircad', overwrite: true })).isError, false);
 	assert.deepEqual(readdirSync(folder).sort(), ['bracket.step', 'copy.mircad', 'out.3MF', 'out.stp']);
 	assert.deepEqual((await call('get_status')).value.folders, [folder]);
+});
+
+test('the programs of a milling setup are written together or not at all', async context => {
+	const file = pairingFile(context), folder = join(realpathSync(join(file, '..')), 'programs');
+	mkdirSync(folder);
+	const { client, call } = await launch(context, ['--pairing', file, '--root', folder]);
+	const asked: [string, unknown][] = [];
+	const encode = (text: string) => Buffer.from(text).toString('base64');
+	const tab = await FakeTab.open(readPairing(file)!, (command, params) => {
+		asked.push([command, params]);
+		if (command === 'simulate') return { clock: '1:00', collisions: [], picture: { data: 'iVBORw0KGgo=', width: 4, height: 3 } };
+		return command === 'editCam' ? { applied: true } : { files: [{ name: 'Plate 1.nc', data: encode('G0') }, { name: 'Plate 2.nc', data: encode('G1 X1') }], off: 0 };
+	});
+	context.after(() => tab.socket.terminate());
+	await tab.welcomed();
+
+	const operations = [
+		{ op: 'add_tool', as: 'mill', kind: 'flat', diameter: 6 }, { op: 'add_setup', as: 'top', stock: { kind: 'box', side: 5 }, machine: 'grbl' },
+		{ op: 'add_operation', setup: '$top', kind: 'contour', tool: '$mill', geometry: 'outline', tabs: { count: 4 } }, { op: 'edit_operation', id: 4, heights: { bottom: -1 } }, { op: 'move', id: 4, after: null },
+	];
+	assert.deepEqual((await call('edit_cam', { expectedVersion: 'tab-3', label: 'Mill', operations })).value, { applied: true });
+	const played = await call('simulate', { at: { operation: 4 }, picture: { view: 'top' } });
+	assert.equal(played.image?.data, 'iVBORw0KGgo=');
+	assert.deepEqual(played.value, { clock: '1:00', collisions: [] });
+	assert.deepEqual(asked.splice(0), [
+		['editCam', { expectedVersion: 'tab-3', label: 'Mill', operations, dryRun: false, allowBroken: false }],
+		['simulate', { at: { operation: 4 }, tolerance: 0.1, picture: { view: 'top', maxSize: 1024, colors: 'operation', tool: true } }],
+	]);
+	const wrong = await client.callTool({ name: 'edit_cam', arguments: { expectedVersion: 'tab-3', label: 'x', operations: [{ op: 'add_setup', stok: {} }] } });
+	assert.equal(wrong.isError, true);
+
+	writeFileSync(join(folder, 'Plate 2.nc'), 'mine');
+	assert.equal((await call('export_gcode')).value.error, 'file_exists');
+	assert.deepEqual(readdirSync(folder), ['Plate 2.nc'], 'The first one is not written either');
+	assert.equal(readFileSync(join(folder, 'Plate 2.nc'), 'utf8'), 'mine');
+	assert.deepEqual((await call('export_gcode', { overwrite: true, setupSheet: true })).value, {
+		files: [{ path: join(folder, 'Plate 1.nc'), bytes: 2 }, { path: join(folder, 'Plate 2.nc'), bytes: 5 }], off: 0,
+	});
+	assert.equal(readFileSync(join(folder, 'Plate 2.nc'), 'utf8'), 'G1 X1');
+	assert.deepEqual(asked.splice(0).map(([, params]) => params), [{ setupSheet: false, allowCollisions: false, riskAccepted: false }, { setupSheet: true, allowCollisions: false, riskAccepted: false }]);
+	assert.equal((await call('export_gcode', { folder: '..' })).value.error, 'not_allowed');
+	assert.equal((await call('export_gcode', { folder: 'none' })).value.error, 'not_found');
+	assert.equal(asked.length, 0, 'The tab is not asked for what cannot be written');
 });

@@ -1,3 +1,4 @@
+import type { WorkspaceMode } from './assembly';
 import type { HistoryDirection } from './projectHistory';
 import { toolButtonReason } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -5,10 +6,8 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Tool = WorkspaceBindings['tool'];
 type ToolActions<T> = Partial<Record<Tool, T>>;
 
-type WorkspaceMode = 'model' | 'assembly';
-
 function toolButton(mode: WorkspaceMode, key: 'Enter' | 'Escape'): HTMLButtonElement | null {
-	const scope = mode === 'assembly' ? '.assembly-only' : ':not(.assembly-only)';
+	const scope = mode === 'model' ? ':not(.assembly-only, .manufacture-only)' : `.${mode}-only`;
 	const action = key === 'Escape' ? 'button[data-tool-cancel]' : '.mircad-inspector-actions > button.primary';
 	return document.querySelector<HTMLButtonElement>(`.inspector-card${scope}:not([hidden]) ${action}`);
 }

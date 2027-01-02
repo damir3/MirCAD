@@ -1,0 +1,47 @@
+(Exported by FreeCAD)
+(Post Processor: linuxcnc_post)
+(Output Time:2026-11-02 10:14:09.214311)
+(begin preamble)
+G17 G54 G40 G49 G80 G90
+G21
+(begin operation: Fixture)
+(machine units: mm/min)
+G54
+(finish operation: Fixture)
+(begin operation: TC: 6mm Endmill)
+(machine units: mm/min)
+(TC: 6mm Endmill)
+(Begin toolchange)
+( TOOL CHANGE )
+M5
+M6 T1
+G43 H1
+M3 S12000
+(finish operation: TC: 6mm Endmill)
+(begin operation: Profile)
+(Profile)
+(Compensated Tool Path. Diameter: 6.0)
+G0 Z15.000
+G0 X-3.000 Y0.000
+G0 Z5.000
+G1 X-3.000 Y0.000 Z-2.000 F300.000
+G1 X-3.000 Y30.000 Z-2.000 F900.000
+G2 X0.000 Y33.000 Z-2.000 I3.000 J0.000 K0.000 F900.000
+G1 X50.000 Y33.000 Z-2.000 F900.000
+G0 Z15.000
+(finish operation: Profile)
+(begin operation: Drilling)
+(Drilling)
+(Begin Drilling)
+G0 Z15.000
+G90
+G99
+G81 X10.000 Y10.000 Z-8.000 R3.000 F120.000
+G81 X40.000 Y10.000 Z-8.000 R3.000 F120.000
+G80
+G0 Z15.000
+(finish operation: Drilling)
+(begin postamble)
+M05
+G17 G54 G90 G80 G40
+M2

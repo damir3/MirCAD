@@ -51,7 +51,7 @@ export function createInspectorPopup(tool: () => Tool, parameters: () => Readonl
 		scheduled = true;
 		queueMicrotask(() => {
 			scheduled = false;
-			const form = host.ownerDocument.querySelector<HTMLFormElement>('form.inspector-card:not(.assembly-only):not([hidden])');
+			const form = host.ownerDocument.querySelector<HTMLFormElement>('form.inspector-card:not(.assembly-only, .manufacture-only, [hidden])');
 			// A tool has no gizmo for a value that is wrong, but the popup is where it gets corrected.
 			const wrong = panel && panel === form && tool() === served && form.querySelector('input.inspector-dim-input[aria-invalid="true"]');
 			const origin = origins[tool()] ?? (wrong ? anchor : undefined);

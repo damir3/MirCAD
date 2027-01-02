@@ -1,4 +1,14 @@
 {
+	"bearing-housing.mircad": {
+		"1 Housing": {
+			"2": {
+				"volume": 95479.875
+			},
+			"12": {
+				"volume": 135921.961
+			}
+		}
+	},
 	"engine.mircad": {
 		"1 Block": {
 			"1": {
@@ -273,10 +283,20 @@
 			}
 		}
 	},
+	"motor-plate.mircad": {
+		"1 Motor Plate": {
+			"2": {
+				"volume": 28287.1754
+			}
+		}
+	},
 	"mouse.mircad": {
 		"1 Mouse": {
 			"6": {
 				"volume": 210107.381
+			},
+			"8": {
+				"volume": 279227.381
 			}
 		}
 	},

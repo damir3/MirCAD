@@ -32,6 +32,7 @@ const app = join(root, '..');
 const assets = {
 	'kernel.wasm.gz': join(app, 'web/pkg/mircad_kernel_bg.wasm.gz'),
 	'sketcher.wasm': join(app, 'dist/sketcher/kernel/sketcher_wasm_bg.wasm'),
+	'cam.wasm': join(app, 'web/pkg/mircad_cam_bg.wasm'),
 	'zstd.wasm': join(app, 'node_modules/@bokuweb/zstd-wasm/dist/common/zstd.wasm'),
 };
 const headlessPlugin = {
@@ -41,6 +42,7 @@ const headlessPlugin = {
 		plugin.onResolve({ filter: /^mircad:sketcher-kernel$/ }, () => ({ path: join(app, 'dist/sketcher/kernel/sketcher_wasm.js') }));
 		plugin.onResolve({ filter: /\/canvas\/fonts$/ }, () => ({ path: join(root, 'headless/fonts.ts') }));
 		plugin.onResolve({ filter: /\/mircad_kernel_bg\.wasm\.gz\?url$/ }, () => ({ path: './kernel.wasm.gz', namespace: 'beside' }));
+		plugin.onResolve({ filter: /\/mircad_cam_bg\.wasm\?url$/ }, () => ({ path: './cam.wasm', namespace: 'beside' }));
 		plugin.onLoad({ filter: /.*/, namespace: 'beside' }, ({ path }) => ({ contents: `export default new URL('${path}', import.meta.url).href;` }));
 	},
 };
@@ -55,7 +57,7 @@ async function buildHeadless(folder) {
 	}
 	const outdir = join(folder, 'headless');
 	mkdirSync(outdir, { recursive: true });
-	await build({ ...options, entryPoints: ['headless/host.ts', 'headless/modelWorker.ts'], outdir, plugins: [headlessPlugin, integrationPlugin] });
+	await build({ ...options, entryPoints: ['headless/host.ts', 'headless/modelWorker.ts', 'headless/camWorker.ts', 'headless/simWorker.ts'], outdir, plugins: [headlessPlugin, integrationPlugin] });
 	for (const [name, path] of Object.entries(assets)) copyFileSync(path, join(outdir, name));
 	if (!packing) cpSync(join(app, 'vendor/svg-sketcher/public/fonts'), join(outdir, 'fonts'), { recursive: true });
 	return true;

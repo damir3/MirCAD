@@ -36,11 +36,20 @@ UPDATE_EXAMPLE_SIZES=1 npm test
 | `sheet-metal-shelf` | A wall box with a shelf and a divider that lock in it with tabs and slots, laid flat and nested. |
 | `plywood-wine-rack` | A plywood rack for 18 bottles: a box with finger joints, and a grid of square cells turned by 45°, whose sheets go into each other with Cross Slots and lock in the box with leaning tabs. Parameters set the pitch of the grid, the depth and the thickness, and the box follows. The slots are as wide as the sheets, and the sheet metal rule has a cut width of 0.15 mm, so that DXF files make up for what a laser burns away. |
 
+## Milling
+
+Both were built through the MirCAD MCP server, from the sketch to the G-code. They open in Manufacture. Their speeds are examples, not values for your machine. For milling in 3D, see `mouse` below.
+
+| File | What it shows |
+| --- | --- |
+| `bearing-housing` | An aluminum housing milled from two sides on a machining center. The first side is faced, its cavity cleared with Adaptive, the corners finished with a smaller tool by Rest, and its screw holes drilled and tapped. The second one starts from a body, the blank that the first leaves. |
+| `motor-plate` | A plate for a NEMA 17 motor, cut out of 6 mm sheet on a GRBL router: drilled, its windows cleared and finished, and cut out on four tabs. Parameters set its size and holes, and the toolpaths follow. |
+
 ## Surfaces and solids
 
 | File | What it shows |
 | --- | --- |
-| `mouse` | Walls, a crown and the ground plane that enclose a solid. |
+| `mouse` | Walls, a crown and the ground plane that enclose a solid. In **Manufacture**, it is milled from two sides: Roughing and a contour for the walls, then a ball mill with Parallel over the crown and Waterline around its edge. The second side takes off what the vise held. |
 | `patched-panel` | One hole three times, patched to touch, to be tangent and to keep the curvature. |
 | `propeller` | A ship propeller driven by parameters: six 3D splines, whose points are formulas, carry the surfaces of a blade without a single sketch. They are stitched into a solid, filleted at the hub and repeated around it. |
 | `ribbon-lamp` | Surface Loft connects two 3D splines directly to form the brass shade. One sketch defines both folds at the end of the strip. A mirror repeats the wing and foot on the other side. |

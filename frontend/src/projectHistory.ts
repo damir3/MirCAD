@@ -1,4 +1,5 @@
 import type { Assembly } from './assembly';
+import type { CamData } from './cam/camData';
 import type { PartRecord } from './mircadDocument';
 import type { Project } from './project';
 
@@ -24,6 +25,8 @@ export interface HistoryEntry {
 	parts?: DocumentParts;
 	/** A copy of the assembly; absent while the document has none. */
 	assembly?: Assembly;
+	/** What Manufacture held, shared with the document: it is never changed in place. */
+	cam?: CamData;
 }
 
 export class ProjectHistory {
@@ -45,11 +48,12 @@ export class ProjectHistory {
 		return this.entries.undo.flatMap(({ label }) => label === undefined ? [] : [label]).reverse();
 	}
 
-	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts, assembly?: Assembly): HistoryEntry {
+	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts, assembly?: Assembly, cam?: CamData): HistoryEntry {
 		return {
 			project: structuredClone(project), version: this.version, sketch,
 			...(parts ? { parts: { ...parts } } : {}),
 			...(assembly ? { assembly: structuredClone(assembly) } : {}),
+			...(cam ? { cam } : {}),
 		};
 	}
 

@@ -1350,6 +1350,29 @@ dialog button:disabled {
   margin-inline-end: auto;
 }
 
+.mircad-dialog:has(.mircad-dialog-acknowledgement) {
+  width: 560px;
+}
+
+.mircad-dialog:has(.mircad-dialog-acknowledgement) .mircad-dialog-message {
+  white-space: pre-line;
+}
+
+.mircad-dialog-acknowledgement {
+  display: flex;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.mircad-dialog-acknowledgement input {
+  margin: 3px 0 0;
+  accent-color: var(--cad-blue);
+}
+
 .mircad-field {
   width: 65%;
   min-width: 0;
@@ -3204,16 +3227,15 @@ button.mircad-ordered-label {
   paint-order: stroke;
 }
 
-/* Workspaces: Model shows the part's tools; Assembly shows its own and hides the part's. */
-#model-shell:not([data-workspace="assembly"]) .assembly-only {
+/* Workspaces: Model shows the part's tools; Assembly and Manufacture show their own and hide the part's. */
+#model-shell:not([data-workspace="assembly"]) .assembly-only,
+#model-shell:not([data-workspace="manufacture"]) .manufacture-only {
   display: none !important;
 }
 
-#model-shell[data-workspace="assembly"] .cad-toolbar > :not(.assembly-only),
-#model-shell[data-workspace="assembly"] #sidebar-tree-pane > :not(.assembly-only),
-#model-shell[data-workspace="assembly"] #sidebar-settings-pane > :not(.assembly-only),
-#model-shell[data-workspace="assembly"] #timeline-bar,
-#model-shell[data-workspace="assembly"] #part-picker {
+#model-shell[data-workspace="assembly"] :is(.cad-toolbar, #sidebar-tree-pane, #sidebar-settings-pane) > :not(.assembly-only),
+#model-shell[data-workspace="manufacture"] :is(.cad-toolbar, #sidebar-tree-pane, #sidebar-settings-pane) > :not(.manufacture-only),
+#model-shell:is([data-workspace="assembly"], [data-workspace="manufacture"]) :is(#timeline-bar, #part-picker) {
   display: none !important;
 }
 
@@ -3240,7 +3262,7 @@ button.mircad-ordered-label {
   margin: 12px;
 }
 
-#model-shell[data-workspace="assembly"] #build-time {
+#model-shell:is([data-workspace="assembly"], [data-workspace="manufacture"]) #build-time {
   display: none;
 }
 
@@ -3688,4 +3710,621 @@ button.mircad-ordered-label {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* Manufacture. */
+.cam-sim-bar[hidden] {
+  display: none !important;
+}
+
+.cam-sim-bar .mircad-field {
+  width: auto;
+  height: 26px;
+  font-size: 12px;
+}
+
+.cam-sim-bar [data-close] {
+  font-size: 17px;
+}
+
+.cam-sim-track {
+  position: relative;
+  flex: 1;
+  min-width: 60px;
+  height: 22px;
+}
+
+.cam-sim-parts {
+  position: absolute;
+  inset: 3px 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-surface-hover);
+}
+
+.cam-sim-parts > div {
+  position: absolute;
+  inset-block: 0;
+  overflow: hidden;
+  padding: 0 5px;
+  border-right: 1px solid var(--bg-surface);
+  color: #10161c;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cam-sim-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.cam-sim-range:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.cam-sim-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 4px;
+  height: 22px;
+  border-radius: 2px;
+  background: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.cam-sim-range::-moz-range-thumb {
+  width: 4px;
+  height: 22px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.cam-sim-range:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+.cam-sim-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.cam-sim-marks > span {
+  position: absolute;
+  top: -2px;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border-radius: 50%;
+  background: var(--cad-red);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.cam-sim-marks > .cam-sim-minor {
+  background: #e0a100;
+}
+
+.cam-sim-clock {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cam-sim-legend {
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.cam-sim-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.cam-sim-legend span {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.18);
+}
+
+.cam-sim-shows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+
+.cam-sim-shows label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cam-sim-events {
+  display: grid;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.cam-sim-event {
+  display: grid;
+  gap: 1px;
+  flex: none;
+  padding: 5px 8px;
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--cad-red);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cam-sim-event.cam-sim-minor {
+  border-left-color: #e0a100;
+}
+
+.cam-sim-event small {
+  color: var(--text-secondary);
+}
+
+.cam-sim-event:hover {
+  background: var(--bg-surface-hover);
+}
+
+.cam-sim-event[aria-pressed="true"] {
+  border-color: var(--cad-blue-border);
+  border-left-color: var(--cad-blue);
+  background: var(--cad-blue-soft);
+}
+
+.cam-program-text {
+  height: 222px;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  font-size: 11.5px;
+}
+
+.cam-program-text:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+}
+
+/* The rows stay in sight while the space behind them scrolls. */
+.cam-program-rows {
+  position: sticky;
+  top: 0;
+  width: max-content;
+  min-width: 100%;
+  height: 0;
+  will-change: transform;
+}
+
+.cam-program-rows > div {
+  display: flex;
+  height: 17px;
+  line-height: 17px;
+  white-space: pre;
+  cursor: pointer;
+}
+
+.cam-program-rows span {
+  position: sticky;
+  left: 0;
+  flex: none;
+  box-sizing: content-box;
+  width: var(--digits, 3ch);
+  padding: 0 7px;
+  background: var(--bg-surface-hover);
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: right;
+}
+
+.cam-program-rows code {
+  flex: 1;
+  padding: 0 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.cam-program-rows > div:hover code {
+  background: var(--bg-surface-hover);
+}
+
+.cam-program-rows > [data-wrong] span {
+  background: var(--cad-red);
+  color: #fff;
+}
+
+.cam-program-rows > [data-wrong="harmless"] span {
+  background: var(--cad-amber-soft);
+  color: var(--cad-amber-text);
+}
+
+.cam-program-rows > [aria-current] code {
+  background: var(--cad-blue-soft);
+  box-shadow: inset 2px 0 0 var(--cad-blue);
+}
+
+.cam-sim-values {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.cam-sim-values dt {
+  color: var(--text-secondary);
+}
+
+.cam-sim-values dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cam-hint {
+  margin: 12px;
+}
+
+.cam-problem {
+  color: var(--cad-red);
+}
+
+.cam-problem.cam-note {
+  color: var(--text-secondary);
+}
+
+.cam-operation [hidden] {
+  display: none;
+}
+
+#model-shell .cam-operation-row .tree-item-button {
+  padding-left: 28px;
+}
+
+.cam-row-calculate {
+  flex: none;
+  margin-right: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--cad-blue);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cad-blue);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.cam-row-calculate:hover:enabled {
+  background: var(--bg-surface-hover);
+}
+
+.cam-row-calculate:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+}
+
+.cam-row-calculate:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#model-shell .cam-operation-row[data-failed] .tree-meta {
+  font-weight: 700;
+  color: var(--cad-red);
+}
+
+.cam-height > .inspector-param-label {
+  flex: 0 0 62px;
+}
+
+.cam-height > select.mircad-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cam-height > .mircad-unit-input {
+  flex: 0 0 82px;
+}
+
+.cam-calculate {
+  align-self: flex-start;
+  margin: 2px 0 6px;
+}
+
+.cam-clear {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.cam-clear:hover {
+  color: var(--text-primary);
+}
+
+.cam-bodies {
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+#model-shell .cam-places-row {
+  min-height: 62px;
+}
+
+.cam-places {
+  display: grid;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  width: 78px;
+  height: 56px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-surface-elevated);
+}
+
+.cam-places button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.cam-places button::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.cam-places button:hover::before {
+  background: var(--text-primary);
+}
+
+.cam-places button[aria-pressed="true"]::before {
+  width: 12px;
+  height: 12px;
+  background: var(--cad-blue);
+}
+
+.cam-places button:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.cam-tool-dialog.param-modal-dialog {
+  width: 860px;
+}
+
+.cam-tool-dialog .mircad-materials-body {
+  flex: 0 1 570px;
+  grid-template: minmax(0, 1fr) / 270px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.cam-tool-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.cam-tool-shelf > .btn-param-action {
+  justify-content: center;
+  text-align: center;
+}
+
+.cam-tool-shelf .mircad-seg-btn {
+  flex: 1;
+}
+
+.cam-tool-shelf .mircad-materials-list {
+  flex: 1;
+}
+
+.cam-tool-shelf .mircad-materials-item {
+  flex: none;
+}
+
+.cam-tool-number {
+  width: 26px;
+}
+
+.cam-tool-dialog .mircad-materials-editor {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cam-tool-fields {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.cam-tool-picture {
+  display: grid;
+  place-content: start center;
+  padding-top: 12px;
+}
+
+.cam-tool-picture path {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.cam-tool-cutter {
+  fill: color-mix(in srgb, var(--cad-blue) 55%, var(--bg-surface));
+}
+
+.cam-tool-shank {
+  fill: color-mix(in srgb, var(--text-muted) 35%, var(--bg-surface));
+}
+
+.cam-tool-holder {
+  fill: color-mix(in srgb, var(--text-muted) 70%, var(--bg-surface));
+}
+
+.cam-tool-status,
+.cam-tool-dialog .param-modal-footer {
+  flex: none;
+}
+
+.cam-tool-status {
+  min-height: 18px;
+  margin: 0;
+  padding: 6px 18px;
+}
+
+.cam-tool-status:not([data-error]) {
+  color: var(--text-secondary);
+}
+
+.cam-machine-choice {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cam-machine-choice > select {
+  flex: 1;
+  min-width: 0;
+}
+
+.cam-machine-choice > .btn-param-action {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+}
+
+.cam-machine-dialog.param-modal-dialog {
+  width: 760px;
+}
+
+.cam-post-dialog.param-modal-dialog {
+  width: 980px;
+}
+
+.cam-post-dialog .param-modal-body {
+  display: grid;
+  grid-template: minmax(0, 1fr) / 330px minmax(0, 1fr);
+  gap: 16px;
+  flex: 0 1 560px;
+  min-height: 0;
+}
+
+.cam-post-settings {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cam-post-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  list-style: none;
+}
+
+.cam-post-checks li {
+  position: relative;
+  padding-left: 18px;
+  color: var(--text-secondary);
+}
+
+.cam-post-checks li::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.cam-post-checks li[data-state="good"]::before {
+  background: var(--cad-green, #2e9e5b);
+}
+
+.cam-post-checks li[data-state="warning"]::before {
+  background: var(--cad-amber);
+}
+
+.cam-post-checks li[data-state="wrong"] {
+  color: var(--cad-red);
+}
+
+.cam-post-checks li[data-state="wrong"]::before {
+  background: var(--cad-red);
+}
+
+.cam-post-file {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cam-post-file > select {
+  flex: none;
+  width: 100%;
+  height: 28px;
+  font-size: 12.5px;
+}
+
+.cam-post-text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+
+.cam-post-dialog .param-modal-footer {
+  flex: none;
 }

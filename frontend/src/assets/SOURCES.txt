@@ -1,0 +1,25 @@
+From Poly Haven (https://polyhaven.com), under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+MirCAD has them in a smaller size and under its own file names.
+
+Environment light
+- sky.hdr: "Citrus Orchard Road (Pure Sky)", photography by Dimitrios Savva, processing by Jarod Guest.
+  https://polyhaven.com/a/citrus_orchard_road_puresky
+
+Textures
+- concrete: "Concrete Floor Worn 001", photography by Dimitrios Savva, processing by Rico Cilliers.
+  https://polyhaven.com/a/concrete_floor_worn_001
+- diamond_plate: "Metal Plate" by Rob Tuytel.
+  https://polyhaven.com/a/metal_plate
+- granite: "Rock 01" by Rob Tuytel.
+  https://polyhaven.com/a/rock_01
+- leather: "Leather Red 02" by Rob Tuytel.
+  https://polyhaven.com/a/leather_red_02
+- oak_wood: made from a part of "Oak Veneer 01" by Jenelle van Heerden.
+  https://polyhaven.com/a/oak_veneer_01
+- plywood: "Plywood" by Rob Tuytel.
+  https://polyhaven.com/a/plywood
+
+Generated for MirCAD
+
+Textures: brushed_aluminum, brushed_copper, brushed_steel, carbon_fiber, maple_wood, pine_wood, powder_hammered,
+powder_painted_iron, powder_painted_iron_speckled, walnut_wood, wenge_wood, zinc_coated_iron.

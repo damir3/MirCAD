@@ -43,6 +43,11 @@ import { CompareController } from './compareController';
 import { SurfaceAnalysisController } from './surfaceAnalysisController';
 import { BomController } from './bomController';
 import { BomDialog } from './bomDialog';
+import { takeCam } from './cam/camData';
+import { isGcodeFile } from './cam/gcodeExtensions';
+import { loadMachines } from './cam/camMachine';
+import { CamController } from './cam/camController';
+import { createCamView, type CamView } from './cam/camView';
 import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
 import { installInspectorIconFields } from './inspectorIconFields';
@@ -116,7 +121,7 @@ import { AgentConnection } from './automation/agentConnection';
 import { AgentPanel } from './automation/agentPanel';
 import { createCommands } from './automation/commands';
 import type { DocumentSource, PartGeometry, PartSource } from './automation/documentReport';
-import { AgentError, type AgentStatus, type Screenshot, type ScreenshotOptions, type SectionCut, type ViewWorkspace } from './automation/protocol';
+import { AgentError, camCounts, type AgentStatus, type Screenshot, type ScreenshotOptions, type SectionCut, type ViewWorkspace } from './automation/protocol';
 import { viewDirections, type LayerChange } from './automation/viewEdit';
 
 const parametersButton = button('project-parameters');
@@ -164,12 +169,16 @@ applyUiCssStyles(document.documentElement);
 let view: ReturnType<typeof createViewport> | undefined;
 let assemblyView: AssemblyView | undefined;
 let assembly: AssemblyController | undefined;
+let camView: CamView | undefined;
+let cam: CamController | undefined;
 /** The workspace on screen; `documents.mode` is the one the document asks for. */
 let shownMode: WorkspaceMode = 'model';
 let modelExportEnabled = false;
 /** The camera of the workspace that is not on screen. */
 let modelCamera: ModelCameraState | undefined;
 let assemblyCamera: ModelCameraState | undefined;
+/** The same, for Manufacture. */
+let camCamera: ModelCameraState | undefined;
 let fitImportedBodies = false;
 /** Most warnings about a file that are listed. */
 const shownWarnings = 8;
@@ -220,8 +229,9 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		buttons: [{ id: 'ok', label: 'OK', tone: 'primary', autofocus: true }],
 	}),
 	captureAssemblyCamera: () => shownMode === 'assembly' && !assembly?.waitingForInitialFit ? view?.captureCamera() : assemblyCamera,
+	captureCamCamera: () => shownMode === 'manufacture' && !cam?.waitingForInitialFit ? view?.captureCamera() : camCamera,
 	captureScene: () => ({
-		camera: shownMode === 'assembly' ? modelCamera : view?.captureCamera(),
+		camera: shownMode === 'model' ? view?.captureCamera() : modelCamera,
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: sceneVisibility.savedHiddenBodies },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
 		construction: { group: sceneVisibility.visibility.construction.group, hidden: [...sceneVisibility.visibility.construction.hidden] },
@@ -234,6 +244,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 	changed: (...args) => {
 		workspaceRefresh.updateInspector(...args);
 		assembly?.scheduleRefresh();
+		cam?.scheduleRefresh();
 	},
 	opened: (source, sketches) => {
 		const { restore, scene, imported, partChanged, fileName, applied } = source;
@@ -261,11 +272,11 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		selection.chooseSketch(restoredSketch);
 		sketchSession.setMode('model');
 		if (fileName !== undefined) {
-			syncWorkspace({ model: scene?.camera, assembly: source.assemblyCamera });
+			syncWorkspace({ model: scene?.camera, assembly: source.assemblyCamera, manufacture: source.camCamera });
 		} else if (view && newScene && scene?.camera) {
-			// The assembly keeps its own camera: the part's waits until the Model workspace returns.
-			if (shownMode === 'assembly') modelCamera = scene.camera;
-			else view.restoreCamera(scene.camera);
+			// The other workspaces keep their own camera: the part's waits until Model returns.
+			if (shownMode === 'model') view.restoreCamera(scene.camera);
+			else modelCamera = scene.camera;
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
 		else {
@@ -279,6 +290,8 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		}
 		assembly?.forgetStatus();
 		assembly?.scheduleRefresh();
+		cam?.forgetStatus();
+		cam?.scheduleRefresh();
 		void fontAccess.request(sketches.flatMap(({ state }) => state.missingFonts ?? []));
 	},
 	created: () => {
@@ -309,7 +322,7 @@ const partsHeader = new PartsHeaderController({
 	menu: treeContextMenu,
 	confirmDialog,
 	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
-	mode: () => shownMode === 'assembly' ? 'assembly' : documents.toolset === 'solid' ? 'model' : documents.toolset,
+	mode: () => shownMode !== 'model' ? shownMode : documents.toolset === 'solid' ? 'model' : documents.toolset,
 	setMode: choice => void chooseWorkspace(choice),
 	show,
 });
@@ -329,6 +342,7 @@ const fontAccess = new SystemFontAccess(fontBrowser(), confirmDialog, () => {
 	sketchEditor.send({ type: 'mircad:retry-fonts' });
 	partBuilds.clear();
 	assembly?.rebuildParts();
+	cam?.rebuildParts();
 	void sketchSession.loadMissingFonts(sketchResolver).then(loaded => {
 		if (!loaded) return;
 		workspaceViewport.refreshSketches();
@@ -522,6 +536,7 @@ function checkpoint(): HistoryEntry {
 function updateHistoryButtons(): void {
 	partsHeader.refresh();
 	assembly?.scheduleRefresh();
+	cam?.scheduleRefresh();
 	treeContextMenu.setActionBlocked(editMenu, 'undo', restoreBlocked('undo'));
 	treeContextMenu.setActionBlocked(editMenu, 'redo', restoreBlocked('redo'));
 	treeContextMenu.setActionBlocked(fileMenu, 'save', saveBlocked());
@@ -1031,6 +1046,14 @@ try {
 		dragEnd: commit => assembly?.dragEnd(commit),
 		measurePick: target => assembly?.measurePick(target),
 	});
+	camView = createCamView(view.overlayContext(), {
+		pickBody: body => cam?.pickBody(body),
+		pickFace: face => cam?.pickFace(face),
+		pickPoint: point => cam?.pickPoint(point),
+		pickEdges: edges => cam?.pickEdges(edges),
+		pickHole: hole => cam?.pickHole(hole),
+		moveTab: (wall, tab, at) => cam?.moveTab(wall, tab, at),
+	});
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
 	notice.hidden = false;
@@ -1291,6 +1314,33 @@ assembly = new AssemblyController({
 	showHint,
 });
 
+const camWorkers = {
+	startPaths: () => new Worker(new URL('./cam/camWorker.ts', import.meta.url), { type: 'module' }),
+	startSimulation: () => new Worker(new URL('./cam/simWorker.ts', import.meta.url), { type: 'module' }),
+};
+
+cam = new CamController({
+	documents,
+	builds: partBuilds,
+	activeMarker: () => timeline.timelineMarkerAfterId,
+	view: () => camView,
+	menu: treeContextMenu,
+	confirmDialog,
+	modalOpen: () => workspace.modalOpen() || agentPanel.isOpen,
+	restoreHistory,
+	editPart,
+	download,
+	show,
+	documentName: () => documentNameLabel.textContent?.trim() || 'program',
+	fileCommandsChanged: () => {
+		if (shownMode !== 'manufacture') return;
+		treeContextMenu.setActionBlocked(fileMenu, 'import', gcodeBlocked('importBlocked'));
+		syncExportAction();
+	},
+	picture: () => view?.captureImage({ maxSize: 1400 })?.toDataURL('image/png'),
+	...camWorkers,
+});
+
 installInspectorIconFields(modelShell, treeContextMenu);
 
 function canSwitchWorkspace(): boolean {
@@ -1320,7 +1370,7 @@ function syncToolset(): void {
 }
 
 async function chooseWorkspace(choice: WorkspaceChoice): Promise<void> {
-	if (choice === 'assembly') return setWorkspaceMode('assembly');
+	if (choice === 'assembly' || choice === 'manufacture') return setWorkspaceMode(choice);
 	if (!canSwitchWorkspace()) return;
 	const toolset = choice === 'model' ? 'solid' : choice;
 	if (shownMode === 'model' && toolset !== documents.toolset && !closeModelTool()) {
@@ -1332,21 +1382,23 @@ async function chooseWorkspace(choice: WorkspaceChoice): Promise<void> {
 }
 
 async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
+	const from = shownMode;
 	if (mode === shownMode || !canSwitchWorkspace()) return;
 	if (mode === 'model') {
 		documents.mode = 'model';
 		syncWorkspace();
 		return;
 	}
-	if (!view || !assemblyView) {
-		show('The assembly needs WebGL 2.', true);
+	const manufacture = mode === 'manufacture';
+	if (!view || !assemblyView || !camView) {
+		show(`${manufacture ? 'Manufacture' : 'The assembly'} needs WebGL 2.`, true);
 		return;
 	}
-	if (!closeModelTool()) {
-		show('Finish or cancel the current tool before opening the assembly.', true);
+	if (shownMode === 'model' && !closeModelTool()) {
+		show(`Finish or cancel the current tool before opening ${manufacture ? 'Manufacture' : 'the assembly'}.`, true);
 		return;
 	}
-	if (!documents.assembly) {
+	if (!manufacture && !documents.assembly) {
 		// The first visit places the active part, or a part for each of its bodies.
 		let parts = [documents.activePartId];
 		const bodies = materialBodies(modelBuild.bodies, modelBuild.builtSteps).map(body => body.id);
@@ -1363,7 +1415,7 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 				cancelValue: 'cancel',
 			});
 			if (answer !== 'whole' && answer !== 'split') return;
-			if (!canSwitchWorkspace() || shownMode !== 'model') return;
+			if (!canSwitchWorkspace() || shownMode !== from) return;
 			if (answer === 'split') {
 				const added = await bodyPartCommands.copyToNewParts(bodies, false);
 				if (!added.length) return;
@@ -1372,40 +1424,55 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 		}
 		if (!documents.editAssembly(assembly => { for (const part of parts) addOccurrence(assembly, part); })) return;
 	}
-	documents.mode = 'assembly';
+	documents.mode = mode;
 	syncWorkspace();
 }
 
 /** Show the workspace the document asks for. */
-function syncWorkspace(opened?: { model?: ModelCameraState; assembly?: ModelCameraState }): void {
+function syncWorkspace(opened?: { model?: ModelCameraState; assembly?: ModelCameraState; manufacture?: ModelCameraState }): void {
 	syncToolset();
-	const mode = view && assemblyView && assembly ? documents.mode : 'model';
+	const mode = view && assemblyView && assembly && camView && cam ? documents.mode : 'model';
 	if (opened) {
-		// A new file replaces both views, even when the workspace stays the same.
+		// A new file replaces every view, even when the workspace stays the same.
 		modelCamera = opened.model;
 		assemblyCamera = opened.assembly;
+		camCamera = opened.manufacture;
 	}
-	if ((opened || mode !== shownMode) && view && assemblyView && assembly) {
+	if ((opened || mode !== shownMode) && view && assemblyView && assembly && camView && cam) {
 		if (shownMode === 'assembly') {
 			if (!opened && !assembly.waitingForInitialFit) assemblyCamera = view.captureCamera();
 			assembly.leave();
 			assemblyView.setActive(false);
+		} else if (shownMode === 'manufacture') {
+			if (!opened && !cam.waitingForInitialFit) camCamera = view.captureCamera();
+			cam.leave();
+			camView.setActive(false);
 		} else if (!opened) modelCamera = view.captureCamera();
-		if (opened) assembly.resetDocument();
+		if (opened) {
+			assembly.resetDocument();
+			cam.resetDocument();
+		}
 		shownMode = mode;
 		modelShell.dataset.workspace = mode;
-		if (mode === 'assembly') {
-			if (assemblyCamera) view.restoreCamera(assemblyCamera);
-			else if (modelCamera) view.restoreCamera(modelCamera);
-			else view.resetCamera();
-			view.setOverlay(assemblyView.overlay);
-			assemblyView.setActive(true);
-			assembly.enter(!assemblyCamera);
-		} else {
+		if (mode === 'model') {
 			view.setOverlay(undefined);
 			if (modelCamera) view.restoreCamera(modelCamera);
 			modelCamera = undefined;
 			if (!opened) show(modelBuild.bodies.length ? 'Part built.' : 'Ready.');
+		} else {
+			const camera = mode === 'assembly' ? assemblyCamera : camCamera;
+			if (camera) view.restoreCamera(camera);
+			else if (modelCamera) view.restoreCamera(modelCamera);
+			else view.resetCamera();
+			if (mode === 'assembly') {
+				view.setOverlay(assemblyView.overlay);
+				assemblyView.setActive(true);
+				assembly.enter(!camera);
+			} else {
+				view.setOverlay(camView.overlay);
+				camView.setActive(true);
+				cam.enter(!camera);
+			}
 		}
 		workspaceRefresh.updateInspector();
 	}
@@ -1429,12 +1496,15 @@ function resetSelection(): void {
 	selection.chooseSketch(selection.currentId);
 }
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
-	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen || treeContextMenu.isOpen;
+	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen || treeContextMenu.isOpen || cam?.toolsOpen === true;
 
 const documentCommands = {
 	new: () => void documents.create(),
 	open: () => fileInput.click(),
-	import: () => { if (canImport()) importInput.click(); },
+	import: () => {
+		if (shownMode === 'manufacture') cam?.importProgram();
+		else if (canImport()) importInput.click();
+	},
 	save: () => void documents.save(),
 	saveAs: () => { if (canAskWhereToSave()) void documents.save(true); },
 	export: showExportFormats,
@@ -1472,7 +1542,7 @@ bindWorkspaceKeyboard({
 	viewBlocked: keyboardBlocked,
 	tool: () => selection.tool,
 	showHint,
-	blocked: () => keyboardBlocked() || shownMode === 'assembly',
+	blocked: () => keyboardBlocked() || shownMode !== 'model',
 	opening: () => documents.isOpening,
 	modeShortcuts: {
 		construct: index => {
@@ -1512,10 +1582,15 @@ function openDocument(file: File): void {
 
 /** Why a file cannot be imported now. */
 function importBlocked(): string | undefined {
+	if (shownMode === 'manufacture') return 'Switch to Model or Assembly to import a model.';
 	if (shownMode === 'assembly') return assembly ? assembly.insertFileBlocked : waitFor.document;
 	return sketchSession.phase !== 'model' ? 'Finish the sketch first.' : documents.canEdit ? undefined : waitFor.document;
 }
 const canImport = () => importBlocked() === undefined;
+/** In Manufacture, files with G-code take the place of models in Import and Export. */
+function gcodeBlocked(command: 'importBlocked' | 'exportBlocked'): string | undefined {
+	return cam ? cam[command] : waitFor.document;
+}
 
 const dragsFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
 window.addEventListener('dragover', event => {
@@ -1523,6 +1598,12 @@ window.addEventListener('dragover', event => {
 	event.preventDefault();
 	event.dataTransfer!.dropEffect = keyboardBlocked() || documents.isOpening ? 'none' : 'copy';
 });
+/** Take a program of another CAM into the shown setup. */
+function importGcode(file: File): void {
+	const blocked = gcodeBlocked('importBlocked');
+	if (blocked) show(blocked, true);
+	else void cam?.openProgram(file);
+}
 // A MirCAD file opens; a file of another program joins the document, as with Import.
 window.addEventListener('drop', event => {
 	if (!dragsFiles(event)) return;
@@ -1530,6 +1611,10 @@ window.addEventListener('drop', event => {
 	const file = event.dataTransfer!.files[0];
 	if (!file || keyboardBlocked() || documents.isOpening) return;
 	if (/\.mircad$/i.test(file.name)) openDocument(file);
+	else if (isGcodeFile(file.name)) {
+		if (shownMode === 'manufacture') importGcode(file);
+		else show('Switch to Manufacture to import G-code.', true);
+	}
 	else if (!isMeshFile(file.name) && !/\.(step|stp)$/i.test(file.name)) show('MirCAD opens .mircad, STEP, STL and 3MF files.', true);
 	else if (canImport()) void importFile(file);
 	else show(importBlocked()!, true);
@@ -1620,7 +1705,8 @@ fileMenu.onclick = () => {
 	showHeaderMenu(fileMenu, 'File', [
 		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
 		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
-		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'), blocked: importBlocked(), onSelect: documentCommands.import },
+		{ kind: 'action', id: 'import', label: shownMode === 'manufacture' ? 'Import G-code…' : 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'),
+			blocked: shownMode === 'manufacture' ? gcodeBlocked('importBlocked') : importBlocked(), onSelect: documentCommands.import },
 		{ kind: 'submenu', id: 'examples', label: 'Examples', icon: mircadIcons.folder, items: exampleItems() },
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), blocked: saveBlocked(), onSelect: documentCommands.save },
@@ -1630,7 +1716,7 @@ fileMenu.onclick = () => {
 			blocked: saveBlocked(), onSelect: documentCommands.saveAs,
 		}] : []),
 		{ kind: 'separator' },
-		{ kind: 'action', id: 'export', label: shownMode === 'assembly' ? 'Export Assembly…' : 'Export Model…',
+		{ kind: 'action', id: 'export', label: shownMode === 'assembly' ? 'Export Assembly…' : shownMode === 'manufacture' ? 'Export G-code…' : 'Export Model…',
 			icon: mircadIcons.export, shortcut: shortcut('E'), blocked: exportBlocked(), onSelect: documentCommands.export },
 		{ kind: 'separator' },
 		agentPanel.menuItem(),
@@ -1649,7 +1735,7 @@ editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
 
 /** Edit ▸ Hide or Show: the selected browser items in Model, the selected components in Assembly. */
 function hideSelectionItem(): ContextMenuEntry {
-	const hidden = shownMode === 'assembly' ? assembly?.selectionHidden : projectTree.selectionHidden();
+	const hidden = shownMode === 'assembly' ? assembly?.selectionHidden : shownMode === 'model' ? projectTree.selectionHidden() : undefined;
 	return {
 		kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff,
 		shortcut: 'H', blocked: hidden === undefined ? 'Select items to hide or show' : documents.isOpening && waitFor.document,
@@ -1665,6 +1751,7 @@ function canExport(): boolean {
 
 /** Why there is nothing to export now. */
 function exportBlocked(): string | undefined {
+	if (shownMode === 'manufacture') return gcodeBlocked('exportBlocked');
 	if (shownMode === 'assembly') return assembly ? assembly.exportBlocked : waitFor.document;
 	return modelExportEnabled ? undefined : modelBuild.exportBlocked ?? waitFor.model;
 }
@@ -1675,6 +1762,10 @@ function syncExportAction(): void {
 
 function showExportFormats(): void {
 	if (!canExport()) return;
+	if (shownMode === 'manufacture') {
+		cam?.exportProgram();
+		return;
+	}
 	const items = shownMode === 'assembly' && assembly ? assembly.exportItems()
 		: (['step', 'stl', '3mf'] as const).map(format => ({
 			kind: 'action' as const,
@@ -1697,15 +1788,16 @@ function agentBlock(): string | undefined {
 	if (documents.isOpening) return 'A document is opening.';
 	if (documents.isSaving) return 'The document is being saved.';
 	if (sketchSession.phase !== 'model') return 'The user is editing a sketch.';
-	if (confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen) return 'A dialog is open.';
+	if (confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen || cam?.toolsOpen) return 'A dialog is open.';
 	if (shownMode === 'model' && (selection.tool !== 'select' || featureEditingController.editingFeatureId() !== undefined)) {
 		return `The user has a tool open: ${selection.tool}.`;
 	}
 	if (assembly?.editing) return 'The user has an assembly tool open.';
+	if (cam?.editing) return 'The user is editing a milling setup or operation.';
 }
 
 function agentStatus(): AgentStatus {
-	const { project, activePartId, assembly: placed } = documents;
+	const { project, activePartId, assembly: placed, cam: milling } = documents;
 	const { building, failed } = modelBuild;
 	const busy = agentBlock();
 	return {
@@ -1715,11 +1807,12 @@ function agentStatus(): AgentStatus {
 		parts: documents.parts.map(({ id, name }) => ({ id, name, ...(id === activePartId ? { active: true as const } : {}) })),
 		activePart: { sketches: project.sketches.length, features: project.features.length, bodies: withoutFlatPatterns(modelBuild.bodies).length },
 		build: {
-			state: shownMode === 'assembly' ? assembly?.buildState ?? 'empty'
+			state: shownMode === 'assembly' ? assembly?.buildState ?? 'empty' : shownMode === 'manufacture' ? cam?.buildState ?? 'empty'
 				: building ? 'building' : !project.features.length ? 'empty' : failed ? 'failed' : 'ready',
 			message: status.textContent ?? '',
 		},
 		...(placed ? { assembly: { components: placed.occurrences.length, joints: placed.joints.length } } : {}),
+		...(milling ? { cam: camCounts(milling) } : {}),
 		tabVisible: document.visibilityState === 'visible',
 	};
 }
@@ -1735,14 +1828,18 @@ function agentSection({ plane, offset, flip }: SectionCut, viewer: Point3): Reso
 	return { ...cut, cutNormal: [across === 0 ? kept : 0, across === 1 ? kept : 0, across === 2 ? kept : 0], flip };
 }
 
-function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section, sketches, references: showReferences }: ScreenshotOptions, place?: Box3): Screenshot | undefined {
+/** Manufacture shows a part with its stock, which cannot be arranged. */
+const manufactureShows = 'The Manufacture workspace is on screen, which shows a milling setup as it is. Ask for workspace "model" or "assembly" to choose what shows, or take a closer picture with zoom.';
+
+function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section, sketches, references: showReferences }: ScreenshotOptions, place?: Box3, direction?: Point3): Screenshot | undefined {
 	const inAssembly = shownMode === 'assembly';
+	if (shownMode === 'manufacture' && (only || hide || frame || section)) throw new AgentError('unavailable', manufactureShows);
 	const present = new Set(inAssembly ? documents.assembly?.occurrences.map(({ id }) => id) : modelBuild.bodies.map(({ id }) => id));
 	const unknown = [...only ?? [], ...hide ?? [], ...frame ?? []].find(id => !present.has(id));
 	if (unknown !== undefined) {
 		throw new AgentError('not_found', `There is no ${inAssembly ? 'component' : 'body'} ${unknown} in the ${inAssembly ? 'Assembly' : 'Model'} workspace, which is on screen.`);
 	}
-	const options = { direction: side === 'current' ? undefined : viewDirections[side], fit, maxSize };
+	const options = { direction: direction ?? (side === 'current' ? undefined : viewDirections[side]), fit, maxSize };
 	const camera = view?.captureCamera();
 	const [x, y, z] = [0, 1, 2].map(axis => camera ? camera.position[axis] - camera.target[axis] : 0);
 	const viewer = options.direction ?? [x, y, z];
@@ -1760,19 +1857,20 @@ async function agentShow(mode: WorkspaceMode): Promise<void> {
 		// Opened by hand, the first assembly starts with a part. An agent places the parts itself.
 		if (mode === 'assembly' && !documents.assembly) throw new AgentError('not_found', 'The document has no assembly yet. Place parts with edit_assembly.');
 		await setWorkspaceMode(mode);
-		if (mode !== shownMode) throw new AgentError('unavailable', `The ${mode === 'assembly' ? 'Assembly' : 'Model'} workspace cannot be opened now.`);
+		if (mode !== shownMode) throw new AgentError('unavailable', `The ${mode === 'assembly' ? 'Assembly' : mode === 'manufacture' ? 'Manufacture' : 'Model'} workspace cannot be opened now.`);
 	}
-	await (mode === 'assembly' ? assembly?.whenBuilt() : modelBuild.whenBuilt());
+	await (mode === 'assembly' ? assembly?.whenBuilt() : mode === 'manufacture' ? cam?.whenBuilt() : modelBuild.whenBuilt());
 }
 
 /** The workspace that is open, with the tools it shows. */
 function agentWorkspace(): ViewWorkspace {
-	return shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : documents.toolset === 'sheet' ? 'sheet_metal' : 'model';
+	return shownMode !== 'model' ? shownMode : documents.toolset === 'surface' ? 'surface' : documents.toolset === 'sheet' ? 'sheet_metal' : 'model';
 }
 
 async function agentOpenWorkspace(workspace: ViewWorkspace): Promise<void> {
-	await agentShow(workspace === 'assembly' ? 'assembly' : 'model');
-	if (workspace !== 'assembly') showToolset(workspace === 'model' ? 'solid' : workspace === 'sheet_metal' ? 'sheet' : workspace);
+	if (workspace === 'assembly' || workspace === 'manufacture') return agentShow(workspace);
+	await agentShow('model');
+	showToolset(workspace === 'model' ? 'solid' : workspace === 'sheet_metal' ? 'sheet' : workspace);
 }
 
 function agentSetLayers(changes: readonly LayerChange[]): void {
@@ -1840,6 +1938,7 @@ async function agentBuild(project: Project, marker?: TimelineMarker): Promise<Pa
 async function agentBuilt(): Promise<void> {
 	await modelBuild.whenBuilt();
 	if (shownMode === 'assembly') await assembly?.whenBuilt();
+	else if (shownMode === 'manufacture') await cam?.whenBuilt();
 }
 
 /** Waits for a change of the document that began, and for its build. False if the document stayed as it was. */
@@ -1877,7 +1976,24 @@ const agentConnection = new AgentConnection({
 		view: () => ({ workspace: agentWorkspace(), layers: sceneVisibility.visibility }),
 		openWorkspace: agentOpenWorkspace,
 		setLayers: agentSetLayers,
-		lookFrom: (direction, frame) => view?.look(direction, frame && shownMode === 'assembly' ? assemblyView?.bounds(frame) : frame) ?? false,
+		lookFrom: (direction, frame) => {
+			if (frame && shownMode === 'manufacture') throw new AgentError('unavailable', manufactureShows);
+			return view?.look(direction, frame && shownMode === 'assembly' ? assemblyView?.bounds(frame) : frame) ?? false;
+		},
+		shownSetup: () => cam?.shownSetup,
+		showSetup: async (setup, operation) => {
+			if (!await cam?.showSetup(setup, operation)) throw new AgentError('not_found', `Manufacture has no ${operation === undefined ? `setup ${setup}` : `operation ${operation}${setup === undefined ? '' : ` in setup ${setup}`}`}.`);
+		},
+		showProgram: async (setup, place, shows, program) => {
+			if (!view || !cam) return false;
+			const problem = await cam.showProgram(setup, place, shows, program);
+			if (problem) throw new AgentError('unavailable', `The simulation does not show: ${problem}`);
+			return true;
+		},
+		cam: () => documents.cam,
+		changeCam: (next, label) => agentChange(() => documents.editCam(state => takeCam(state, next), label)),
+		machines: loadMachines,
+		...camWorkers,
 		meshes: { operations: meshWorker, get: hash => documents.meshes.get(hash), set: (hash, data) => documents.meshes.set(hash, data) },
 		unreadable: () => !sketchSession.isReady ? 'MirCAD is still loading.' : documents.isOpening ? 'A document is opening.' : undefined,
 		document: agentDocument,

@@ -8,6 +8,8 @@ export interface ConfirmDialogButton<T extends string = string> {
 	tone?: ConfirmDialogButtonTone;
 	align?: 'start' | 'end';
 	autofocus?: boolean;
+	/** The user must check this statement before choosing this action. */
+	acknowledgement?: string;
 	/** Why it cannot be chosen now: it shows disabled, with this as its tooltip. */
 	blocked?: string;
 }
@@ -124,23 +126,34 @@ export class ConfirmDialog {
 		}
 
 		let focusTarget: HTMLButtonElement | undefined;
+		const acknowledgements: HTMLLabelElement[] = [];
 		const buttons = options.buttons.map(spec => {
 			const button = document.createElement('button');
 			button.type = 'submit';
 			button.value = spec.id;
 			button.textContent = spec.label;
-			setBlocked(button, spec.blocked);
+			if (spec.acknowledgement) {
+				const label = document.createElement('label');
+				label.className = 'mircad-dialog-acknowledgement';
+				const check = document.createElement('input');
+				check.type = 'checkbox';
+				const sync = () => setBlocked(button, spec.blocked ?? (check.checked ? undefined : 'Check the box to continue.'));
+				check.onchange = sync;
+				sync();
+				label.append(check, spec.acknowledgement);
+				acknowledgements.push(label);
+			} else setBlocked(button, spec.blocked);
 			button.className = 'btn-header';
 			if (spec.tone === 'primary') button.classList.add('primary');
 			else if (spec.tone === 'danger') button.classList.add('danger');
 			if (spec.align === 'start') button.classList.add('mircad-dialog-action-start');
-			if (spec.autofocus && !spec.blocked) {
+			if (spec.autofocus && !button.disabled) {
 				button.autofocus = true;
 				focusTarget = button;
 			}
 			return button;
 		});
-		this.actionsEl.replaceChildren(...buttons);
+		this.actionsEl.replaceChildren(...acknowledgements, ...buttons);
 
 		this.dialog.returnValue = '';
 		return new Promise<T | undefined>(resolve => {

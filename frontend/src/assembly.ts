@@ -145,7 +145,7 @@ export interface Assembly {
 	nextId: number;
 }
 
-export type WorkspaceMode = 'model' | 'assembly';
+export type WorkspaceMode = 'model' | 'assembly' | 'manufacture';
 
 export const occurrenceNameLimit = 120;
 export const identityPose = (): Pose => ({ position: [0, 0, 0], rotation: [0, 0, 0, 1] });

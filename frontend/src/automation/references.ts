@@ -57,6 +57,8 @@ const isFaceName = (value: unknown): value is FaceName => isFields(value) && Num
 const isEdgeName = (value: unknown): value is EdgeName => isFields(value)
 	&& (Array.isArray(value.faces) || (isFaceName(value.face) && typeof value.border === 'string') || typeof value.signature === 'string');
 const isName = (kind: Kind, value: unknown) => kind === 'face' ? isFaceName(value) : isEdgeName(value);
+/** What `{ face: … }` and `{ edge: … }` hold: a filter, or the whole of it is a ref of find_geometry. */
+export const refOrFilter = (kind: Kind, value: Fields): unknown => isName(kind, value[kind]) || value[kind] === null ? value : value[kind];
 
 /** The body an operation leaves its result in, for those that make none of their own. */
 function resultBody(feature: Feature | undefined): number | undefined {

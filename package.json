@@ -5,8 +5,8 @@
   "scripts": {
     "hooks:install": "sh scripts/install-commit-hook.sh",
     "dev": "vite frontend",
-    "build": "npm run build:kernel && npm run build:app && npm run build:sketcher && node scripts/cache-offline.mjs",
-    "build:kernel": "sh scripts/build-probe.sh",
+    "build": "npm run build:kernel && npm run build:app && npm run build:sketcher && node scripts/third-party-notices.mjs && node scripts/cache-offline.mjs",
+    "build:kernel": "sh scripts/build-probe.sh && sh scripts/build-cam.sh",
     "build:app": "tsc -p frontend && vite build frontend --outDir ../dist --emptyOutDir",
     "build:sketcher": "sh scripts/build-embedded-sketcher.sh",
     "test": "node scripts/run-tests.mjs",

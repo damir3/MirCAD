@@ -4,7 +4,7 @@ import { parentPort } from 'node:worker_threads';
 
 const port = parentPort!;
 
-/** What the model worker uses of a browser's worker. */
+/** What the workers use of a browser's worker. */
 const scope = {
 	onmessage: undefined as ((event: { data: unknown }) => void) | undefined,
 	postMessage: (message: unknown, transfer: ArrayBuffer[]) => port.postMessage(message, transfer),
@@ -12,5 +12,8 @@ const scope = {
 Object.defineProperty(globalThis, 'self', { value: scope });
 port.on('message', data => scope.onmessage?.({ data }));
 
-/** The kernel is a file next to this one, which Node's fetch does not read. */
-globalThis.fetch = async url => new Response(await readFile(fileURLToPath(String(url))));
+/** The kernels are files next to this one, which Node's fetch does not read. */
+globalThis.fetch = async url => {
+	const path = fileURLToPath(String(url instanceof Request ? url.url : url));
+	return new Response(await readFile(path), { headers: path.endsWith('.wasm') ? { 'Content-Type': 'application/wasm' } : {} });
+};

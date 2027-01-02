@@ -1,4 +1,5 @@
 import { assemblyGuide } from './assemblyEdit';
+import { camGuide } from './camGuide';
 import { constructionExample, constructionGuide } from './constructionInputs';
 import { featureInputs, operationKinds } from './featureInputs';
 import { meshAxisForms, meshPlaneForms, meshPointForms } from './meshPlaces';
@@ -133,7 +134,7 @@ export const guideKinds = ['sketch', 'construction', ...operationKinds];
 export function describeOperations(kinds: readonly string[] = []): Record<string, unknown> {
 	if (!kinds.length) {
 		return {
-			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, reference: referenceGuide.summary, assembly: assemblyGuide.summary, sheet_metal: sheetGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
+			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, reference: referenceGuide.summary, assembly: assemblyGuide.summary, sheet_metal: sheetGuide.summary, milling: camGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
 			...common, next: 'Call again with kinds for their fields and examples.',
 		};
 	}
@@ -144,8 +145,9 @@ export function describeOperations(kinds: readonly string[] = []): Record<string
 			if (kind === 'reference') return [kind, referenceGuide];
 			if (kind === 'assembly') return [kind, assemblyGuide];
 			if (kind === 'sheet_metal') return [kind, sheetGuide];
+			if (kind === 'milling') return [kind, camGuide];
 			if (kind === 'construction') return [kind, { ...constructionGuide, example: constructionExample() }];
-			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, reference, assembly, sheet_metal.`);
+			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, reference, assembly, sheet_metal, milling.`);
 			const { summary, fields, needed, notes, example } = featureInputs[kind];
 			return [kind, { summary, needs: needed.map(group => group.filter(key => key in fields).join(' or ')), fields, ...(notes ? { notes } : {}), example }];
 		})),

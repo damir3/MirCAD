@@ -1,7 +1,7 @@
 {
   "name": "mircad-mcp",
   "version": "0.2.1",
-  "description": "Build and check parametric 3D parts and assemblies with MirCAD over MCP. Make sheet metal parts, save editable models and export STEP, STL, 3MF and DXF.",
+  "description": "Build and check parametric 3D parts and assemblies with MirCAD over MCP. Make sheet metal parts, simulate milling, save editable models and export STEP, STL, 3MF, DXF and G-code.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
@@ -37,7 +37,10 @@
     "dist/mircad-mcp.mjs",
     "dist/headless/host.mjs",
     "dist/headless/modelWorker.mjs",
+    "dist/headless/camWorker.mjs",
+    "dist/headless/simWorker.mjs",
     "dist/headless/kernel.wasm.gz",
+    "dist/headless/cam.wasm",
     "dist/headless/sketcher.wasm",
     "dist/headless/zstd.wasm",
     "dist/headless/fonts/Liberation*",

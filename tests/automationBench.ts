@@ -3,10 +3,16 @@ import { readFileSync } from 'node:fs';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { takeStep } from '../frontend/src/readStepBody';
 import initModel, { AssemblyBodies, import_step_document, import_step_native } from '../web/pkg/mircad_kernel.js';
+import initCam, { plan_operation, Simulation } from '../web/pkg/mircad_cam.js';
 import { headlessSketcher } from '../integration/sketcher-headless';
 import { HeadlessDocument, type HeadlessKernel, type SketchSolver } from '../frontend/src/automation/headless';
+import type { CamWorkers } from '../frontend/src/automation/camWork';
 import type { AgentError, PartOperation } from '../frontend/src/automation/protocol';
 import { exportBodies } from '../frontend/src/modelExport';
+import type { PathQuestion } from '../frontend/src/cam/camPaths';
+import { packedPath } from '../frontend/src/cam/packedPath';
+import { SimulationPlayer, startSimulation } from '../frontend/src/cam/simPlayer';
+import type { SimulationQuestion } from '../frontend/src/cam/simulation';
 import type { MeasureReport } from '../frontend/src/measureProtocol';
 import type { BodySummary, DisplayBody, FaceProjection, ImportedStep } from '../frontend/src/modelProtocol';
 import { bodySeams, pointSource, readCrossSlots, readTabSlots, sheetPieces, tabSlotMade } from '../frontend/src/modelQueries';
@@ -108,6 +114,29 @@ const sketcher: SketchSolver = headlessSketcher(async () => {
 
 const noop = () => {};
 
+let camReady: Promise<unknown> | undefined;
+
+/** A worker whose work is done on this thread. */
+function onThisThread<Question>(start: (answer: (data: unknown) => void) => (question: Question) => void): Worker {
+	const worker = { onmessage: null as ((event: MessageEvent) => void) | null, onerror: null, terminate: noop, postMessage: (question: Question) => void (camReady ??= initCam({ module_or_path: readFileSync('web/pkg/mircad_cam_bg.wasm') })).then(() => ask(question)) };
+	const ask = start(data => worker.onmessage?.({ data } as MessageEvent));
+	return worker as unknown as Worker;
+}
+
+const cam: CamWorkers = {
+	startPaths: () => onThisThread<PathQuestion>(answer => ({ id, jobs, part }) => {
+		try {
+			answer({ id, paths: jobs.map(job => packedPath(plan_operation(JSON.stringify(job), part))) });
+		} catch (error) {
+			answer({ id, problem: String(error) });
+		}
+	}),
+	startSimulation: () => onThisThread<SimulationQuestion>(answer => {
+		const player = new SimulationPlayer(job => startSimulation(Simulation, job), answer, () => new Promise(resolve => setImmediate(resolve)));
+		return question => player.ask(question);
+	}),
+};
+
 /** A document without a page, on the real kernel. `state` stands in for what a user does around it. */
 export function setup(list: Feature[] = [], extra: Partial<Project> = {}) {
 	const state = {
@@ -116,7 +145,7 @@ export function setup(list: Feature[] = [], extra: Partial<Project> = {}) {
 		set marker(marker) { document.marker = marker; },
 	};
 	const document: HeadlessDocument = new HeadlessDocument({
-		kernel, run: 'tab', timeout: 50_000,
+		kernel, cam, run: 'tab', timeout: 50_000,
 		sketcher: { ...sketcher, resolve: (...args) => state.failOpening && document.documents.isOpening ? Promise.reject(new Error('No editor.')) : sketcher.resolve(...args) },
 		confirmReplace: question => state.answer(question),
 		host: {

@@ -900,7 +900,7 @@ export function readPlaneInput(value: unknown): PlaneInput {
 	throw new Error('Invalid construction plane.');
 }
 
-function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
+export function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 	const input = readObject(value);
 	const path = mode === 'path' || mode === 'pathNext';
 	if (mode === 'path') mode = 'axis';

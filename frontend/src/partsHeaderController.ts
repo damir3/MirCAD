@@ -6,9 +6,9 @@ import { mircadIcons } from './icons';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 
 /** An entry of the workspace selector. Model, Surface and Sheet Metal show the same part with other tools. */
-export type WorkspaceChoice = 'model' | 'surface' | 'sheet' | 'assembly';
+export type WorkspaceChoice = 'model' | 'surface' | 'sheet' | 'assembly' | 'manufacture';
 
-const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', sheet: 'Sheet Metal', assembly: 'Assembly' };
+const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', sheet: 'Sheet Metal', assembly: 'Assembly', manufacture: 'Manufacture' };
 
 export interface PartsHeaderElements {
 	mode: HTMLButtonElement;
@@ -18,7 +18,7 @@ export interface PartsHeaderElements {
 }
 
 export interface PartsHeaderWorkspace {
-	documents: Pick<DocumentController, 'parts' | 'activePartId' | 'activePartName' | 'activatePart' | 'createPart' | 'renamePart' | 'duplicatePart' | 'deletePart' | 'usage'>;
+	documents: Pick<DocumentController, 'parts' | 'activePartId' | 'activePartName' | 'activatePart' | 'createPart' | 'renamePart' | 'duplicatePart' | 'deletePart' | 'usage' | 'setupUsage'>;
 	menu: Pick<ContextMenu, 'open' | 'close'>;
 	confirmDialog: Pick<ConfirmDialog, 'ask'>;
 	/** Whether parts can change now: the editor is ready, no document is opening and the model shows. */
@@ -75,7 +75,7 @@ export class PartsHeaderController {
 			anchorEl: this.elements.mode,
 			label: 'Workspace',
 			focusFirst: true,
-			items: (['model', 'surface', 'sheet', 'assembly'] as const).map(mode => ({
+			items: (['model', 'surface', 'sheet', 'assembly', 'manufacture'] as const).map(mode => ({
 				kind: 'action' as const,
 				id: mode,
 				label: workspaceLabels[mode],

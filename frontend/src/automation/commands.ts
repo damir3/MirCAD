@@ -4,6 +4,15 @@ import { partBodyMaterials } from '../bodySources';
 import { fromBase64 } from './base64';
 import { editAssembly, tryPositions } from './assemblyEdit';
 import { bomReport } from './bomReport';
+import { editCam, type CamHost } from './camEdit';
+import { chosenProgram, chosenSetup, exportProgram, momentPlace, onPart, programReport } from './camProgram';
+import type { CamTool } from '../cam/camTool';
+import { camReport } from './camReport';
+import { CamWork, type MadeSetup } from './camWork';
+import { leastTolerance } from '../cam/simEvents';
+import type { CamSetup } from '../cam/camData';
+import { programPrecautions, programRisk } from '../cam/programRisk';
+import type { Point3 } from '../modelProtocol';
 import { checkInterference, checkSeams, type CheckHost, type CheckSource } from './check';
 import { checkVersion, editDocument } from './documentEdit';
 import { documentReport, type DocumentSource, type PartSource } from './documentReport';
@@ -22,20 +31,26 @@ import { measureTargets, type MeasureSource } from './measureReport';
 import { tryMotion } from './motion';
 import { directionOf, layerChanges, viewDirections, viewReport, type ViewHost } from './viewEdit';
 import {
-	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUnits, fileUses, meshSurfaceTypes, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections, viewLayers, viewWorkspaces,
-	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef, type MotionRequest, type MotionWatch,
-	type PartEdit, type PartOperation, type ReferenceQuery,
+	AgentError, camOperationKinds, camToolKinds, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUnits, fileUses, meshSurfaceTypes, itemKinds, jointAxisNames, jointTypeNames, programUnits, screenshotViews, sectionPlanes, shownWorkspaces, simulationColors, usualSections, viewLayers, viewWorkspaces,
+	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CamEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef, type MotionRequest, type MotionWatch,
+	type PartEdit, type PartOperation, type ProgramMoment, type ProgramRequest, type ReferenceQuery, type SimulationPicture, type SimulationRequest,
 	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type LayerItems, type ShownWorkspace, type Triple, type ViewChange, type ViewLayer, type ZoomPlace,
 } from './protocol';
 
 /** What the commands need of the application. It keeps them free of the page, so that tests can run them. */
-export interface AutomationHost extends FileHost, CheckHost, ViewHost {
+export interface AutomationHost extends FileHost, CheckHost, ViewHost, CamHost {
 	/** Opens a workspace, and waits until what it shows is built. Throws if it cannot. */
 	showWorkspace(workspace: ShownWorkspace): Promise<void>;
 	/** Resolves once the meshes that are to show are in the 3D view. */
 	whenShown(): Promise<void>;
-	/** Undefined when there is no 3D view to draw. `place` is the box to frame when the options have a zoom. */
-	screenshot(options: ScreenshotOptions, place?: Box3): Screenshot | undefined;
+	/** Undefined when there is no 3D view to draw. `place` is the box to frame when the options have a zoom, and `direction` takes the place of that of the view. */
+	screenshot(options: ScreenshotOptions, place?: Box3, direction?: Point3): Screenshot | undefined;
+	/** The setup that Manufacture shows, or would show. */
+	shownSetup(): number | undefined;
+	/** Selects a setup, or one of its operations, in Manufacture, and waits until its toolpaths show. */
+	showSetup(setup: number | undefined, operation: number | undefined): Promise<void>;
+	/** Opens the simulation of a setup at a place among the moves of its program. False when there is no 3D view. */
+	showProgram(setup: number, place: number, shows: { tolerance: number; colors: NonNullable<SimulationPicture['colors']>; tool: boolean }, program?: number): Promise<boolean>;
 	/** Why the document cannot be read now. */
 	unreadable(): string | undefined;
 	/** The next step to undo or redo, with its label if an agent made it. */
@@ -95,8 +110,9 @@ function zoomPlace(value: unknown): ZoomPlace | undefined {
 }
 
 function screenshotOptions(params: unknown): ScreenshotOptions {
-	const { workspace, view = 'current', fit = false, maxSize = 1024, only, hide, frame, zoom, section, sketches, references } = fields<ScreenshotOptions>(params);
-	if (workspace !== undefined && !shownWorkspaces.includes(workspace)) throw invalid('workspace is model or assembly.');
+	const { workspace, view = 'current', fit = false, maxSize = 1024, only, hide, frame, zoom, section, sketches, references, setup, operation } = fields<ScreenshotOptions>(params);
+	if (workspace !== undefined && !shownWorkspaces.includes(workspace)) throw invalid(`workspace is one of: ${shownWorkspaces.join(', ')}.`);
+	if ((setup !== undefined || operation !== undefined) && workspace !== 'manufacture') throw invalid('setup and operation are for workspace "manufacture".');
 	if (!screenshotViews.includes(view)) throw invalid(`There is no view "${String(view)}".`);
 	if (typeof fit !== 'boolean') throw invalid('fit is true or false.');
 	if (sketches !== undefined && typeof sketches !== 'boolean') throw invalid('sketches is true or false.');
@@ -106,10 +122,12 @@ function screenshotOptions(params: unknown): ScreenshotOptions {
 	const cut = sectionCut(section);
 	const place = zoomPlace(zoom);
 	if (place && (frame || fit)) throw invalid('Give one of zoom, frame and fit.');
+	if (workspace === 'manufacture' && (only || hide || frame || cut)) throw invalid('Manufacture shows a setup as it is: only, hide, frame and section are for the other workspaces. Take a closer picture with zoom.');
 	return {
 		...(workspace ? { workspace } : {}), view, fit, maxSize,
 		...Object.fromEntries(Object.entries(lists).filter(([, list]) => list)),
 		...(place ? { zoom: place } : {}), ...(cut ? { section: cut } : {}), ...(sketches === undefined ? {} : { sketches }), ...(references === undefined ? {} : { references }),
+		...(setup === undefined ? {} : { setup: id(setup, 'setup') }), ...(operation === undefined ? {} : { operation: id(operation, 'operation') }),
 	};
 }
 
@@ -439,6 +457,95 @@ function assemblyEdit(params: unknown): AssemblyEdit {
 	return { ...edit, dryRun, allowBroken };
 }
 
+const camTool = ['kind', 'diameter', 'number', 'name', 'corner', 'angle', 'tip', 'pitch', 'flutes', 'cutLength', 'stickout', 'shank', 'holder', 'speed', 'feed', 'plunge'];
+const camSetup = ['name', 'part', 'bodies', 'fixtures', 'stock', 'up', 'flip', 'turn', 'origin', 'offset', 'machine', 'program'];
+const camProgram = ['name', 'text', 'unit', 'tools'];
+
+/** The fields of milling operations are checked with their kinds. */
+function camEdit(params: unknown): CamEdit {
+	const { expectedVersion, label, operations, dryRun = false, allowBroken = false } = fields<CamEdit>(params);
+	if (typeof expectedVersion !== 'string') throw invalid('expectedVersion is the version from get_document, get_status or the last edit.');
+	if (typeof label !== 'string' || !label.trim()) throw invalid('label says what the edit is, for the user.');
+	if (!Array.isArray(operations) || !operations.length || operations.length > maxOperations) throw invalid(`operations has 1 to ${maxOperations} of them.`);
+	if (typeof dryRun !== 'boolean' || typeof allowBroken !== 'boolean') throw invalid('dryRun and allowBroken are true or false.');
+	const known: Record<string, readonly string[] | undefined> = {
+		add_tool: ['as', ...camTool], edit_tool: ['id', ...camTool], add_setup: ['as', ...camSetup], edit_setup: ['id', ...camSetup], add_operation: undefined, edit_operation: undefined,
+		add_program: ['as', 'setup', ...camProgram], edit_program: ['id', ...camProgram], move: ['id', 'after'], delete: ['id'],
+	};
+	const object = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value);
+	const numeric = ['diameter', 'number', 'corner', 'angle', 'tip', 'pitch', 'flutes', 'cutLength', 'stickout', 'shank', 'speed', 'feed', 'plunge'];
+	operations.forEach((value, index) => {
+		const source = fields<Record<string, unknown>>(value), op = source.op as string;
+		const wrong = (message: string) => invalid(`Operation ${index + 1}: ${message}`);
+		if (typeof op !== 'string' || !Object.hasOwn(known, op)) throw wrong(`there is no operation "${String(op)}". These are: ${Object.keys(known).join(', ')}.`);
+		const other = known[op] && Object.entries(source).find(([key, entry]) => key !== 'op' && entry !== undefined && !known[op]!.includes(key));
+		if (other) throw wrong(`${op} has no "${other[0]}". It has: ${known[op]!.join(', ')}.`);
+		const of = { as: editFields.as, name: text };
+		for (const [key, check] of Object.entries(of)) if (source[key] !== undefined && !check.fits(source[key])) throw wrong(`${key} is ${check.what}.`);
+		if (op.startsWith('edit_') || op === 'move' || op === 'delete') if (!reference(source.id)) throw wrong('id is an id, or $name of what an operation before made with as.');
+		if (op === 'move' && source.after !== null && !reference(source.after)) throw wrong('after is the id of what comes before it, or null for the first place.');
+		if (op.endsWith('_tool')) {
+			if (source.kind !== undefined && !camToolKinds.includes(source.kind as never)) throw wrong(`kind is one of: ${camToolKinds.join(', ')}.`);
+			const bad = numeric.find(key => source[key] !== undefined && !Number.isFinite(source[key]));
+			if (bad) throw wrong(`${bad} is a number.`);
+			if (source.holder !== undefined && !(object(source.holder) && entries(source.holder, (key, entry) => (key === 'diameter' || key === 'length') && Number.isFinite(entry)))) throw wrong('holder is { "diameter", "length" }.');
+		}
+		if (op.endsWith('_setup')) {
+			for (const key of ['stock', 'origin']) if (source[key] !== undefined && !object(source[key])) throw wrong(`${key} is an object.`);
+			if (source.part !== undefined && !Number.isInteger(source.part)) throw wrong('part is the id of a part.');
+			if (source.fixtures !== undefined && !Array.isArray(source.fixtures)) throw wrong('fixtures lists bodies.');
+			if (source.flip !== undefined && typeof source.flip !== 'boolean') throw wrong('flip is true or false.');
+			if (source.machine !== undefined && typeof source.machine !== 'string' && !object(source.machine)) throw wrong('machine is the name or the control of one, or an object.');
+		}
+		if (op.endsWith('_operation')) {
+			if (source.suppressed !== undefined && typeof source.suppressed !== 'boolean') throw wrong('suppressed is true or false.');
+			for (const key of ['feeds', 'heights']) if (source[key] !== undefined && !object(source[key])) throw wrong(`${key} is an object.`);
+			if (source.tool !== undefined && !reference(source.tool)) throw wrong('tool is the id of a tool of the document, or $name of one that this edit made.');
+		}
+		if (op.endsWith('_program')) {
+			if (source.text !== undefined && typeof source.text !== 'string') throw wrong('text is what the file has.');
+			if (source.unit !== undefined && !programUnits.includes(source.unit as never)) throw wrong(`unit is one of: ${programUnits.join(', ')}.`);
+			if (source.tools !== undefined && !(Array.isArray(source.tools) && source.tools.every(entry => object(entry) && Number.isInteger(entry.number) && reference(entry.tool)))) throw wrong('tools is a list of { "number": T in the program, "tool": the id of a tool of the document }.');
+			if (op === 'add_program' && !reference(source.setup)) throw wrong('setup is the id of a setup, or $name of one that this edit made.');
+		}
+		if (op === 'add_operation') {
+			if (!reference(source.setup)) throw wrong('setup is the id of a setup, or $name of one that this edit made.');
+			if (!camOperationKinds.includes(source.kind as never)) throw wrong(`kind is one of: ${camOperationKinds.join(', ')}.`);
+			if (source.after !== undefined && source.after !== null && !reference(source.after)) throw wrong('after is the id of an operation of the same setup, or null for the first place.');
+		}
+	});
+	return { expectedVersion, label: label.trim().slice(0, labelLimit), operations, dryRun, allowBroken };
+}
+
+function simulationRequest(params: unknown): SimulationRequest & { tolerance: number } {
+	const { setup, program, at, tolerance = 0.1, picture } = fields<SimulationRequest>(params);
+	const which = { setup: id(setup, 'setup'), ...(program === undefined ? {} : { program: id(program, 'program') }) };
+	if (!(Number.isFinite(tolerance) && tolerance >= leastTolerance && tolerance <= 5)) throw invalid(`tolerance is a number of mm from ${leastTolerance} to 5.`);
+	let moment: ProgramMoment | undefined;
+	if (at !== undefined) {
+		const [[key, value] = ['', undefined], ...more] = Object.entries(fields<Record<string, unknown>>(at)).filter(([, entry]) => entry !== undefined);
+		if (more.length || !(key === 'operation' || key === 'line' ? Number.isInteger(value) && Number(value) > 0 : (key === 'time' || key === 'move') && Number.isFinite(value) && Number(value) >= 0)) {
+			throw invalid('at is { "operation": id } for its end, { "line": number } of a program from a file, { "time": seconds } or { "move": number }.');
+		}
+		moment = { [key]: value } as unknown as ProgramMoment;
+	}
+	if (picture === undefined) return { ...which, ...(moment ? { at: moment } : {}), tolerance };
+	const { view = 'home', maxSize = 1024, colors = 'operation', tool = true, zoom } = fields<SimulationPicture>(picture);
+	if (!screenshotViews.includes(view)) throw invalid(`There is no view "${String(view)}".`);
+	if (!Number.isInteger(maxSize) || maxSize < 64 || maxSize > 2048) throw invalid('maxSize is a whole number from 64 to 2048.');
+	if (!simulationColors.includes(colors)) throw invalid(`colors is one of: ${simulationColors.join(', ')}.`);
+	if (typeof tool !== 'boolean') throw invalid('tool is true or false.');
+	const place = zoomPlace(zoom);
+	if (place && !Array.isArray(place.at)) throw invalid('The picture of a program zooms to a point in its coordinates.');
+	return { ...which, ...(moment ? { at: moment } : {}), tolerance, picture: { view, maxSize, colors, tool, ...(place ? { zoom: place as SimulationPicture['zoom'] } : {}) } };
+}
+
+function programRequest(params: unknown): ProgramRequest {
+	const { setup, setupSheet = false, allowCollisions = false, riskAccepted = false } = fields<ProgramRequest>(params);
+	if (![setupSheet, allowCollisions, riskAccepted].every(value => typeof value === 'boolean')) throw invalid('setupSheet, allowCollisions and riskAccepted are true or false.');
+	return { setup: id(setup, 'setup'), setupSheet, allowCollisions, riskAccepted };
+}
+
 const maxPositions = 20;
 
 function jointPositions(value: unknown): JointPosition[] | undefined {
@@ -577,6 +684,63 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 
 	const settled = () => within(host.settled(), timeout, 'The parts of the assembly are still building. Try again later.');
 
+	/** What works out toolpaths starts with the first question about them. */
+	let started: CamWork | undefined;
+	const cam = () => started ??= new CamWork(host);
+
+	async function camBuild(setup: CamSetup) {
+		const part = partSource(setup.part);
+		return within(host.partBuild(part), timeout, `${part.name} is still building. Try again later.`);
+	}
+
+	async function madeSetup(setup: CamSetup): Promise<MadeSetup> {
+		const build = await camBuild(setup);
+		return within(cam().made(structuredClone(setup), host.cam()!.tools as never, build), editTimeout, `The toolpaths of ${setup.name} take too long. Try again later.`);
+	}
+
+	/** The setup that Manufacture shows, on its part. */
+	async function shownGeometry() {
+		const id = host.shownSetup(), setup = id === undefined ? undefined : chosenSetup(host.cam(), id);
+		return setup && { setup, geometry: cam().setup(setup, await camBuild(setup)).geometry };
+	}
+
+	/** In Manufacture, a side is one of the program: its top is where the tool comes from. */
+	async function seenFrom(direction: Point3 | undefined, workspace: string): Promise<Point3 | undefined> {
+		const shown = direction && workspace === 'manufacture' ? await shownGeometry() : undefined;
+		return shown ? onPart(shown.geometry, direction!, true) : direction;
+	}
+
+	/** Gives up what takes too long, or what nobody waits for. */
+	async function stoppable<T>(signal: AbortSignal | undefined, message: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+		const work = new AbortController(), stop = () => work.abort();
+		if (signal?.aborted) stop();
+		signal?.addEventListener('abort', stop, { once: true });
+		try {
+			return await within(run(work.signal), editTimeout, message);
+		} finally {
+			signal?.removeEventListener('abort', stop);
+			stop();
+		}
+	}
+
+	async function simulate({ setup: wanted, program: wantedProgram, at, tolerance, picture }: SimulationRequest & { tolerance: number }, signal: AbortSignal) {
+		const { version } = readable(), file = chosenProgram(host.cam(), wanted, wantedProgram), setup = chosenSetup(host.cam(), file?.setup ?? wanted);
+		// The toolpaths of the setup are of no use to a program from a file.
+		const made = await madeSetup(file ? { ...setup, operations: [] } : setup);
+		const program = file ? cam().file(made, file, host.cam()!.tools as CamTool[], tolerance) : cam().program(made, tolerance), position = momentPlace(program, at);
+		const report = { version, ...programReport(made, program, await cam().play(program, position, signal), position, file) };
+		if (!picture || signal.aborted) return report;
+		if (host.document().version !== version) throw new AgentError('version_conflict', 'The document changed while the program was played. Try again.');
+		await host.showWorkspace('manufacture');
+		if (!await host.showProgram(setup.id, position, { tolerance, colors: picture.colors ?? 'operation', tool: picture.tool ?? true }, file?.id)) throw new AgentError('unavailable', 'A picture needs a MirCAD tab with WebGL 2. Ask for the simulation without picture.');
+		const { view = 'home', maxSize = 1024, zoom } = picture;
+		const direction = view === 'current' ? undefined : onPart(made.geometry, viewDirections[view], true);
+		const box = zoom && new Box3().setFromCenterAndSize(new Vector3(...onPart(made.geometry, zoom.at)), new Vector3().setScalar(zoom.size ?? pointSurroundings));
+		const image = host.screenshot({ view, fit: !zoom, maxSize }, box, direction);
+		if (!image) throw new AgentError('unavailable', 'The 3D view is not on screen.');
+		return { ...report, picture: image };
+	}
+
 	/** Goes through the agent's own changes, and stops at one that the user made. */
 	async function restore({ direction, steps, includeUser }: HistoryRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
 		const before = readable().activePart;
@@ -624,11 +788,18 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 
 	/** The box around a place to zoom to, with some of what is around it. */
 	async function zoomBox({ at, size }: ZoomPlace): Promise<Box3> {
-		const box = new Box3();
+		const box = new Box3(), { workspace } = await host.status();
+		const shown = workspace === 'manufacture' ? await shownGeometry() : undefined;
 		if (Array.isArray(at)) {
-			box.expandByPoint(new Vector3(...at));
+			box.expandByPoint(new Vector3(...shown ? onPart(shown.geometry, at) : at));
+		} else if (shown) {
+			const part = partSource(shown.setup.part);
+			if (at.component !== undefined || (at.part ?? part.id) !== part.id) throw invalid(`The picture is of ${shown.setup.name}, which is on part ${part.id}. Take a place in this part.`);
+			const body = (await camBuild(shown.setup)).bodies.find(({ id }) => id === at.body);
+			if (!body) throw new AgentError('not_found', `${part.name} has no body ${at.body}.`);
+			box.copy(referenceBounds(body, at));
 		} else {
-			const inAssembly = (await host.status()).workspace === 'assembly';
+			const inAssembly = workspace === 'assembly';
 			const { activePart } = readable();
 			if (inAssembly !== (at.component !== undefined)) {
 				throw invalid(inAssembly ? 'The picture is of the assembly, and this place is in a part. Take one on a component: find_geometry with component. Or ask for workspace "model".'
@@ -676,9 +847,12 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 		screenshot: async params => {
 			const options = screenshotOptions(params);
 			if (options.workspace) await within(host.showWorkspace(options.workspace), timeout, 'The workspace is still building. Try again later.');
-			const place = options.zoom && await zoomBox(options.zoom);
+			let place: Box3 | undefined;
+			if (options.setup !== undefined || options.operation !== undefined) await within(host.showSetup(options.setup, options.operation), editTimeout, 'The toolpaths are still being made. Try again later.');
 			if (options.references !== false) await within(host.whenShown(), timeout, 'The meshes are still loading. Try again later.');
-			const image = host.screenshot(options, place);
+			if (options.zoom) place = await zoomBox(options.zoom);
+			const direction = options.view === 'current' ? undefined : await seenFrom(viewDirections[options.view], (await host.status()).workspace ?? 'model');
+			const image = host.screenshot(options, place, direction);
 			if (!image) throw new AgentError('unavailable', 'The 3D view is not on screen: a sketch is open, or the browser has no WebGL 2.');
 			return image;
 		},
@@ -694,6 +868,7 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 				const listed = (items: readonly { id: number }[]) => items.map(({ id }) => id);
 				const present = { bodies: [...listed(bodies), ...flats?.keys() ?? []], sketches: listed(sketches), construction: listed(construction), sections: listed(sections), references: listed(references) };
 				const changes = layerChanges(host.view(), present, show, hide);
+				if (frame && (workspace ?? host.view().workspace) === 'manufacture') throw invalid('Manufacture shows a setup as it is. Give fit in place of frame.');
 				if (frame) {
 					const inAssembly = (workspace ?? host.view().workspace) === 'assembly';
 					const framed = inAssembly ? listed(host.document().assembly?.occurrences ?? []) : present.bodies;
@@ -704,7 +879,7 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 				if (changes.length) host.setLayers(changes);
 				if (view || fit || frame) {
 					await within(host.whenShown(), timeout, 'The meshes are still loading. Try again later.');
-					if (!await host.lookFrom(directionOf(view), frame)) throw new AgentError('unavailable', 'The camera stays as it is: nothing shows, or the 3D view is not on screen.');
+					if (!await host.lookFrom(await seenFrom(directionOf(view), host.view().workspace), frame)) throw new AgentError('unavailable', 'The camera stays as it is: nothing shows, or the 3D view is not on screen.');
 				}
 				return viewReport(host.view(), present);
 			});
@@ -720,7 +895,11 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 				project: source.project, geometry: async () => geometry, sketch: id => host.placeSketch(source.project, source.marker, id),
 			}), timeout, `${source.name} is still building. Try again later.`) : undefined;
 			const report = documentReport(document, source, geometry, wanted, items, placed, wanted.has('references') ? await references(source) : [], splines);
-			return wanted.has('bom') ? { ...report, bom: await bomReport(host, document, partSource, built) } : report;
+			const made: MadeSetup[] = [];
+			if (wanted.has('cam')) for (const setup of host.cam()?.setups ?? []) made.push(await madeSetup(setup as CamSetup));
+			return {
+				...report, ...(wanted.has('bom') ? { bom: await bomReport(host, document, partSource, built) } : {}), ...(wanted.has('cam') ? { cam: camReport(host.cam(), made, cam().files) } : {}),
+			};
 		},
 		findGeometry: async params => {
 			const query = geometryQuery(params);
@@ -770,6 +949,28 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 		editAssembly: (params, signal) => {
 			const edit = assemblyEdit(params);
 			return inTurn(() => editAssembly(host, edit, trial, signal));
+		},
+		editCam: (params, signal) => {
+			const edit = camEdit(params);
+			return inTurn(() => editCam(host, cam(), edit, work => within(work, editTimeout, 'The toolpaths take too long. Nothing was changed.'), signal));
+		},
+		simulate: (params, signal) => {
+			const request = simulationRequest(params);
+			readable();
+			return inTurn(() => stoppable(signal, 'The simulation takes too long. Take a larger tolerance or fewer operations.', stop => simulate(request, stop)));
+		},
+		exportProgram: (params, signal) => {
+			const request = programRequest(params);
+			readable();
+			if (!request.riskAccepted) {
+				throw new AgentError('needs_user', `Nothing was written. Show the user this warning, in their language, and ask whether to write the program: "${programRisk} ${programPrecautions.join(' ')}" Only if they agree, ask for it again with riskAccepted: true. Do not agree for them.`);
+			}
+			return inTurn(() => stoppable(signal, 'The program takes too long to check. Nothing was written.', async stop => {
+				const document = readable(), setup = chosenSetup(host.cam(), request.setup), made = await madeSetup(setup);
+				const result = await exportProgram(cam(), host.cam()!, made, partSource(setup.part), document.name || 'program', request, stop);
+				if (host.document().version !== document.version) throw new AgentError('version_conflict', 'The document changed while its program was written. Nothing was written. Try again.');
+				return { version: document.version, ...result };
+			}));
 		},
 		history: (params, signal) => {
 			const request = historyRequest(params);

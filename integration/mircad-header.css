@@ -14,7 +14,13 @@
   color: var(--text-secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  text-decoration: none;
   white-space: nowrap;
+}
+
+.mircad-version:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
 }
 
 .mircad-finish-btn svg {

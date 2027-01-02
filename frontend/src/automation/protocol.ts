@@ -35,7 +35,7 @@ export interface AgentStatus {
 		unsavedChanges: boolean;
 	};
 	/** What is on screen; absent when there is no screen. */
-	workspace?: 'model' | 'surface' | 'sheet_metal' | 'assembly';
+	workspace?: ViewWorkspace;
 	/** Why the document cannot be changed right now; absent when it can. */
 	busy?: string;
 	parts: { id: number; name: string; active?: true }[];
@@ -44,11 +44,17 @@ export interface AgentStatus {
 	/** The last build of what the workspace shows: the active part, or every part of the assembly. */
 	build: { state: 'empty' | 'building' | 'ready' | 'failed'; message: string };
 	assembly?: { components: number; joints: number };
+	/** What Manufacture has. */
+	cam?: { setups: number; operations: number; tools: number; programs?: number };
 	/** Whether the tab is on screen. A hidden one works too, but browsers slow it down. */
 	tabVisible?: boolean;
 }
 
-export const shownWorkspaces = ['model', 'assembly'] as const;
+export const camCounts = ({ setups, tools, programs }: { setups: readonly { operations: readonly unknown[] }[]; tools: readonly unknown[]; programs?: readonly unknown[] }): NonNullable<AgentStatus['cam']> => ({
+	setups: setups.length, operations: setups.reduce((sum, { operations }) => sum + operations.length, 0), tools: tools.length, ...(programs?.length ? { programs: programs.length } : {}),
+});
+
+export const shownWorkspaces = ['model', 'assembly', 'manufacture'] as const;
 export type ShownWorkspace = typeof shownWorkspaces[number];
 
 export interface ScreenshotOptions {
@@ -73,9 +79,13 @@ export interface ScreenshotOptions {
 	/** False leaves out the meshes that the part is drawn after; true shows them beside `only` too. */
 	references?: boolean;
 	section?: SectionCut;
+	/** Manufacture: select this setup first, for the user too. */
+	setup?: number;
+	/** Manufacture: select this operation first, which then shows alone. */
+	operation?: number;
 }
 
-export const viewWorkspaces = ['model', 'surface', 'sheet_metal', 'assembly'] as const;
+export const viewWorkspaces = ['model', 'surface', 'sheet_metal', 'assembly', 'manufacture'] as const;
 export type ViewWorkspace = typeof viewWorkspaces[number];
 
 /** What can be hidden in a part. Components of the assembly are hidden with `editAssembly`. */
@@ -131,9 +141,9 @@ export interface Screenshot {
 
 export type Triple = [number, number, number];
 
-export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'references', 'assembly', 'bom'] as const;
-/** What is told when nothing is asked for: all but the BOM, which measures every part. */
-export const usualSections = documentSections.filter(section => section !== 'bom');
+export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'references', 'assembly', 'bom', 'cam'] as const;
+/** What is told when nothing is asked for: all but the BOM, which measures every part, and Manufacture, which works out every toolpath. */
+export const usualSections = documentSections.filter(section => section !== 'bom' && section !== 'cam');
 export type DocumentSection = typeof documentSections[number];
 
 export interface DocumentQuery {
@@ -440,6 +450,132 @@ export interface AssemblyEdit {
 	allowBroken?: boolean;
 }
 
+export const camToolKinds = ['flat', 'ball', 'bull', 'vbit', 'drill', 'countersink', 'tap'] as const;
+export const camOperationKinds = ['face', 'pocket', 'adaptive', 'contour', 'chamfer', 'drill', 'bore', 'rough', 'parallel', 'waterline'] as const;
+export const camHeightNames = ['clearance', 'retract', 'top', 'bottom'] as const;
+
+/** Lengths in mm, from the tip up; speeds in rpm, feeds in mm/min. What is left out of a new tool gets a usual value for its kind and diameter. */
+export interface CamToolFields {
+	kind?: typeof camToolKinds[number];
+	diameter?: number;
+	/** T in G-code. */
+	number?: number;
+	name?: string;
+	corner?: number;
+	angle?: number;
+	tip?: number;
+	pitch?: number;
+	flutes?: number;
+	cutLength?: number;
+	stickout?: number;
+	shank?: number;
+	holder?: { diameter?: number; length?: number };
+	speed?: number;
+	feed?: number;
+	plunge?: number;
+}
+
+export interface CamSetupFields {
+	name?: string;
+	/** The active part when left out. */
+	part?: number;
+	bodies?: number[] | 'all';
+	fixtures?: number[];
+	stock?: Record<string, unknown>;
+	/** Where Z of the program goes: `+z`, or out of a flat face. */
+	up?: string | Record<string, unknown>;
+	flip?: boolean;
+	turn?: number;
+	/** A place of the box of the stock or of the part, or a point of the part. */
+	origin?: Record<string, unknown>;
+	offset?: number;
+	/** A machine by its name or its control, or one with other values than that. */
+	machine?: string | Record<string, unknown>;
+	program?: number;
+}
+
+/** The fields of each kind are checked with the kind: `describeOperations` gives them. */
+export type CamOperationFields = {
+	tool?: ItemRef;
+	name?: string;
+	suppressed?: boolean;
+	speed?: number;
+	feeds?: { cut?: number; plunge?: number; ramp?: number };
+	heights?: Partial<Record<typeof camHeightNames[number], number | Record<string, unknown>>>;
+} & Record<string, unknown>;
+
+/** G-code from a file, which is played on the stock of a setup. */
+export interface CamProgramFields {
+	name?: string;
+	/** What is in the file. The server reads it: an agent gives its path. */
+	text?: string;
+	/** What its numbers are in, when it does not say so itself. */
+	unit?: typeof programUnits[number];
+	/** The tools that it means by its numbers. Those left out are found by their number and the comments. */
+	tools?: { number: number; tool: ItemRef }[];
+}
+export const programUnits = ['mm', 'inch'] as const;
+
+/** Setups, tools, milling operations and programs share their ids. */
+export type CamEditOperation =
+	| ({ op: 'add_tool'; as?: string } & CamToolFields)
+	| ({ op: 'edit_tool'; id: ItemRef } & CamToolFields)
+	| ({ op: 'add_setup'; as?: string } & CamSetupFields)
+	| ({ op: 'edit_setup'; id: ItemRef } & CamSetupFields)
+	| ({ op: 'add_operation'; as?: string; setup: ItemRef; kind: typeof camOperationKinds[number]; after?: ItemRef | null } & CamOperationFields)
+	| ({ op: 'edit_operation'; id: ItemRef } & CamOperationFields)
+	| ({ op: 'add_program'; as?: string; setup: ItemRef } & CamProgramFields)
+	| ({ op: 'edit_program'; id: ItemRef } & CamProgramFields)
+	/** After another operation of the same setup, or after another setup; to the first place with null. */
+	| { op: 'move'; id: ItemRef; after: ItemRef | null }
+	| { op: 'delete'; id: ItemRef };
+
+export interface CamEdit {
+	expectedVersion: string;
+	label: string;
+	operations: CamEditOperation[];
+	dryRun?: boolean;
+	/** Make it even if toolpaths cannot be made after it. */
+	allowBroken?: boolean;
+}
+
+/** A moment of a program: the end of an operation, or of a line of a program from a file, a time from its start in seconds, or a number of moves. */
+export type ProgramMoment = { operation: number } | { line: number } | { time: number } | { move: number };
+export const simulationColors = ['operation', 'deviation'] as const;
+
+export interface SimulationRequest {
+	/** The only one when left out. */
+	setup?: number;
+	/** A program from a file, in place of the operations of the setup. */
+	program?: number;
+	/** The end when left out. */
+	at?: ProgramMoment;
+	/** What the surface may differ from the part, in mm. */
+	tolerance?: number;
+	/** Shows the stock at that moment in Manufacture, for the user too, and takes a picture of it. */
+	picture?: SimulationPicture;
+}
+
+export interface SimulationPicture {
+	view?: ScreenshotView;
+	maxSize?: number;
+	/** What colors the stock: the operation that cut it, or how far it is from the part. */
+	colors?: typeof simulationColors[number];
+	/** The tool, with its holder. */
+	tool?: boolean;
+	zoom?: { at: Triple; size?: number };
+}
+
+export interface ProgramRequest {
+	setup?: number;
+	/** A page for the one who sets the machine up. */
+	setupSheet?: boolean;
+	/** Give the program out although the simulation found collisions or gouges. */
+	allowCollisions?: boolean;
+	/** The user has read the warning about G-code, and agreed to it for this program. */
+	riskAccepted?: boolean;
+}
+
 /** Looks for solids that share material: of a part, or of the assembly as its joints place it. */
 export interface InterferenceCheck {
 	part?: number;
@@ -574,6 +710,10 @@ export interface AgentCommands {
 	check: { params: CheckRequest; result: Record<string, unknown> };
 	editDocument: { params: DocumentEdit; result: Record<string, unknown> };
 	editAssembly: { params: AssemblyEdit; result: Record<string, unknown> };
+	editCam: { params: CamEdit; result: Record<string, unknown> };
+	simulate: { params: SimulationRequest; result: { picture?: Screenshot } & Record<string, unknown> };
+	/** The files are in base64. */
+	exportProgram: { params: ProgramRequest; result: { files: { name: string; data: string }[] } & Record<string, unknown> };
 	history: { params: HistoryRequest; result: Record<string, unknown> };
 	openFile: { params: FileToOpen; result: Record<string, unknown> };
 	saveCopy: { params: undefined; result: MadeFile };

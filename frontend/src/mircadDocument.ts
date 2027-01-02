@@ -1,4 +1,5 @@
 import { readAssembly, type Assembly, type WorkspaceMode } from './assembly';
+import { camIsEmpty, readCam, type CamData } from './cam/camData';
 import type { MeshData } from './meshData';
 import { readMaterials, type DocumentMaterial } from './materials';
 import { readParameters, type ProjectParameter } from './parameters';
@@ -28,6 +29,10 @@ export interface MircadDocument {
 	assembly?: Assembly;
 	/** View of the whole assembly, independent of every part's scene. */
 	assemblyCamera?: ProjectScene['camera'];
+	/** What Manufacture keeps. A document has none until it has a setup or a tool. */
+	cam?: CamData;
+	/** View of Manufacture. */
+	camCamera?: ProjectScene['camera'];
 	/** The workspace the document was saved in. */
 	mode?: WorkspaceMode;
 	/** The tools it was saved with; those for solids when it does not say. */
@@ -47,6 +52,9 @@ export interface MircadDocumentFile extends MircadDocument {
 export const documentVersion = 6;
 /** The version of a document with meshes, which earlier builds cannot read. */
 export const meshDocumentVersion = 7;
+/** The version of a document with milling setups or tools, which earlier builds would drop without a word. */
+export const camDocumentVersion = 8;
+export const isDocumentVersion = (version: unknown): boolean => version === documentVersion || version === meshDocumentVersion || version === camDocumentVersion;
 export const partNameLimit = 120;
 
 export function partName(value: unknown): string {
@@ -146,7 +154,7 @@ function partId(value: unknown): number {
  */
 export function readDocumentData(value: unknown, records: ReadonlyMap<number, Uint8Array>, meshes: ReadonlyMap<string, MeshData> = new Map()): MircadDocument {
 	const data = object(value);
-	if (data.format !== 'mircad' || (data.version !== documentVersion && data.version !== meshDocumentVersion)) throw new Error('Unsupported MirCAD file version.');
+	if (data.format !== 'mircad' || !isDocumentVersion(data.version)) throw new Error('Unsupported MirCAD file version.');
 	if (!Array.isArray(data.parts) || !data.parts.length) throw new Error('A MirCAD document needs at least one part.');
 	const parameters = readParameters(data.parameters);
 	const materials = readMaterials(data.materials);
@@ -192,19 +200,23 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 	});
 	if (used.size !== records.size) throw new Error('Unexpected imported STEP solid in the MirCAD document.');
 	const meshesUsed = usedMeshes(parts);
-	if (meshesUsed.size && data.version !== meshDocumentVersion) throw new Error('Unsupported MirCAD file version.');
+	if (meshesUsed.size && data.version === documentVersion) throw new Error('Unsupported MirCAD file version.');
 	for (const hash of meshesUsed) if (!meshes.has(hash)) throw new Error('A mesh is missing in the MirCAD document.');
 	if (meshes.size !== meshesUsed.size) throw new Error('Unexpected mesh in the MirCAD document.');
 	const activePart = partId(data.activePart);
 	if (!ids.has(activePart)) throw new Error('The active part is missing.');
-	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly') throw new Error('Invalid workspace mode.');
+	if (data.cam !== undefined && data.version !== camDocumentVersion) throw new Error('Unsupported MirCAD file version.');
+	const cam = data.cam === undefined ? undefined : readCam(data.cam, ids);
+	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly' && data.mode !== 'manufacture') throw new Error('Invalid workspace mode.');
 	if (data.toolset !== undefined && data.toolset !== 'solid' && data.toolset !== 'surface' && data.toolset !== 'sheet') throw new Error('Invalid toolset.');
 	return {
 		parameters, parts, activePart,
 		...(materials.length ? { materials } : {}),
 		...(data.assembly === undefined ? {} : { assembly: readAssembly(data.assembly, ids) }),
 		...(data.assemblyCamera === undefined ? {} : { assemblyCamera: readSceneCamera(data.assemblyCamera) }),
-		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
+		...(camIsEmpty(cam) ? {} : { cam }),
+		...(data.camCamera === undefined ? {} : { camCamera: readSceneCamera(data.camCamera) }),
+		...(data.mode === 'assembly' || data.mode === 'manufacture' ? { mode: data.mode } : {}),
 		...(data.toolset === 'surface' || data.toolset === 'sheet' ? { toolset: data.toolset } : {}),
 		...(meshes.size ? { meshes } : {}),
 	};
@@ -220,15 +232,18 @@ export function usedMeshes(parts: readonly Pick<PartRecord, 'project'>[]): Set<s
  * each one and returns the block that holds it.
  */
 export function documentMetadata(document: MircadDocument, addRecord: (record: string | Uint8Array) => number): Record<string, unknown> {
+	const cam = camIsEmpty(document.cam) ? undefined : document.cam;
 	return {
 		format: 'mircad',
-		version: usedMeshes(document.parts).size ? meshDocumentVersion : documentVersion,
+		version: cam ? camDocumentVersion : usedMeshes(document.parts).size ? meshDocumentVersion : documentVersion,
 		parameters: document.parameters,
 		...(document.materials?.length ? { materials: document.materials } : {}),
 		activePart: document.activePart,
 		...(document.assembly ? { assembly: document.assembly } : {}),
 		...(document.assemblyCamera ? { assemblyCamera: document.assemblyCamera } : {}),
-		...(document.mode === 'assembly' ? { mode: 'assembly' } : {}),
+		...(cam ? { cam, ...(document.camCamera ? { camCamera: document.camCamera } : {}) } : {}),
+		// Earlier builds refuse the mode, so a document they can read never names it.
+		...(document.mode === 'assembly' || (document.mode === 'manufacture' && cam) ? { mode: document.mode } : {}),
 		// Builds without sheet metal refuse its toolset, so a document they can read never names it.
 		...(document.toolset === 'surface' || (document.toolset === 'sheet' && document.parts.some(({ project }) => usesSheetMetal(project)))
 			? { toolset: document.toolset } : {}),

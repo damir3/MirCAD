@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -357,4 +357,47 @@ test('a part is built anew after an STL file', options, async context => {
 	assert.deepEqual([part.references.length, part.references[0].name, part.bodies.length], [1, 'old', 1]);
 	assert.equal((await again.ok('read_reference', { kind: 'surfaces', ...mesh, type: 'cylinder', parallelTo: [0, 0, 1] })).total, round.length);
 	near((await again.edit([{ op: 'set_parameter', name: 'bore', expression: 10 }])).bodies.changed[0].volume, added[0].volume - Math.PI * (25 - 20.25) * 20, 0.5);
+});
+
+test('without a browser, a plate is milled, played and written for a router', options, async context => {
+	const folder = folderOf(context);
+	const { call, ok, edit } = await start(context, folder);
+	await edit(plate);
+	assert.equal((await call('simulate')).value.error, 'not_found');
+	const report = await edit([
+		{ op: 'add_tool', as: 'mill', kind: 'flat', diameter: 6 },
+		{ op: 'add_setup', as: 'top', name: 'Top', stock: { kind: 'box', side: 8, top: 0, bottom: 0 }, machine: 'grbl' },
+		{ op: 'add_operation', setup: '$top', kind: 'bore', tool: '$mill', holes: { diameter: 12 } },
+		{ op: 'add_operation', as: 'outline', setup: '$top', kind: 'contour', tool: '$mill', geometry: 'outline', lead: 0, entry: 'ramp', tabs: { count: 2, width: 6, height: 2 } },
+	], 'edit_cam');
+	const [setup] = report.setups;
+	assert.deepEqual(setup.holes, [{ diameter: 12, top: 0, bottom: -5, through: true, count: 1, at: [[28, 28]] }]);
+	const played = await ok('simulate');
+	assert.deepEqual(played.collisions, []);
+	// The block without the hole and the groove around the part, in which two tabs stay, each with the round sides that the tool leaves.
+	const groove = (72 * 52 - 60 * 40 - (4 - Math.PI) * 36) * 5;
+	near(played.moment.stockVolume, 76 * 56 * 5 - Math.PI * 36 * 5 - groove + 2 * (12 * 6 - Math.PI * 9) * 2, 40);
+	assert.deepEqual((await ok('set_view', { workspace: 'manufacture', view: 'home' })).workspace, 'manufacture');
+	await ok('save_copy', { path: 'plate.mircad' });
+	await ok('open_file', { path: 'plate.mircad', as: 'document' });
+	assert.deepEqual((await ok('get_status')).cam, { setups: 1, operations: 2, tools: 1 });
+	const { cam } = await ok('get_document', { include: ['cam'] });
+	assert.deepEqual(cam.setups[0].operations, setup.operations);
+	const asked = (await call('export_gcode')).value;
+	assert.equal(asked.error, 'needs_user');
+	assert.match(String(asked.message), /at your own risk/);
+	assert.ok(!readdirSync(folder).some(name => name.endsWith('.nc')), 'Nothing is written before the user agrees');
+	const written = await ok('export_gcode', { setupSheet: true, riskAccepted: true });
+	assert.deepEqual(written.files.map(({ path }: Value) => path), [join(folder, 'plate Top.nc'), join(folder, 'plate Top Setup Sheet.html')]);
+	assert.match(readFileSync(join(folder, 'plate Top.nc'), 'utf8'), /^G17 G21 G40 G90 G94$/m);
+	assert.equal((await call('export_gcode', { riskAccepted: true })).value.error, 'file_exists');
+
+	// The file as one of another program.
+	const opened = await edit([{ op: 'add_program', as: 'own', setup: setup.id, path: 'plate Top.nc' }], 'edit_cam'), program = opened.setups[0].programs[0];
+	assert.deepEqual([program.name, program.cannotPlay, program.notFollowed], ['plate Top', undefined, undefined]);
+	const again = await ok('simulate', { program: program.id });
+	assert.deepEqual([again.program, again.collisions, again.operations], [program.id, [], undefined]);
+	near(again.moment.stockVolume, played.moment.stockVolume, 0.5);
+	assert.equal((await call('edit_cam', { expectedVersion: opened.version, label: 'x', operations: [{ op: 'add_program', setup: setup.id, path: '../other.nc' }] })).value.error, 'not_allowed');
+	assert.equal((await call('edit_cam', { expectedVersion: opened.version, label: 'x', operations: [{ op: 'add_program', setup: setup.id, path: 'plate.mircad' }] })).isError, true);
 });

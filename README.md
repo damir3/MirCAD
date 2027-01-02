@@ -14,7 +14,7 @@ Open the [live demo](https://damir3.github.io/MirCAD/), or [run MirCAD locally](
 2. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
 3. To build an assembly, switch the workspace selector in the header from **Model** to **Assembly**.
 
-To start from a ready-made model, choose **File > Examples**. There are mechanisms such as an excavator, a gear train, and a vise, sheet metal parts, and parametric models such as a propeller, a screwdriver, and a USB cable. The [list of examples](./tests/assets/README.md) says what each one shows.
+To start from a ready-made model, choose **File > Examples**. There are mechanisms such as an excavator, a gear train, and a vise, sheet metal parts, parts with milling programs, and parametric models such as a propeller, a screwdriver, and a USB cable. The [list of examples](./tests/assets/README.md) says what each one shows.
 
 ## Features
 
@@ -110,7 +110,9 @@ See the [development guide](./docs/development.md) for the architecture, debuggi
 
 ## License
 
-The MirCAD editor remains under [Apache License 2.0](./LICENSE). Bundled third-party components retain their own licenses.
+The MirCAD editor remains under [Apache License 2.0](./LICENSE). Bundled third-party components retain their own licenses: the version number in the header opens their list, which `npm run build` writes to `dist/THIRD-PARTY-NOTICES.txt`.
+
+The sky and some of the material textures are from [Poly Haven](https://polyhaven.com), under CC0. The other textures were generated for MirCAD. [The list of sources](./frontend/src/assets/SOURCES.txt) has the names and authors.
 
 The [MCP server](./mcp/LICENSE) and [agent skill](./skills/mircad/LICENSE) are source available under the MirCAD Agent Tools License 1.0 (MATL-1.0).
 

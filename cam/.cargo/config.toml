@@ -1,0 +1,3 @@
+# One build folder for both crates.
+[build]
+target-dir = "../target"

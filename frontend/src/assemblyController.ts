@@ -44,8 +44,8 @@ import { partSnaps, resolveSnap } from './jointSnaps';
 import { type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import { partBodyMaterials } from './bodySources';
 import type { DocumentMaterial } from './materials';
-import type { PartRecord } from './mircadDocument';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
+import { PartInputs } from './partInputs';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
 import type { Project } from './project';
 import { treeRow } from './treeRow';
@@ -54,7 +54,7 @@ import { assemblyToolBlock, assemblyToolEdits, explodedReason, setToolButton, ty
 export interface AssemblyWorkspace {
 	sections: SectionController;
 	documents: Pick<DocumentController,
-		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
+		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'setupUsage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
 		| 'parameterValues' | 'readFile' | 'insertTarget' | 'insertDocument' | 'warn'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
@@ -256,7 +256,7 @@ export class AssemblyController {
 	private readonly partStates = new Map<number, PartState>();
 	/** How far the part being built has come, by the key of its build. */
 	private partProgress?: { key: string; percent: number };
-	private readonly keys = new WeakMap<PartRecord, { parameters: string; key: string }>();
+	private readonly inputs: PartInputs;
 	private refreshQueued = false;
 	private renaming: { id: number; field: HTMLInputElement } | undefined;
 	/** The browser's folders, keyboard and tab stop; folders stay collapsed while the document is open. */
@@ -404,6 +404,7 @@ export class AssemblyController {
 	private readonly stepDeleteButton = button('assembly-step-delete');
 
 	constructor(private readonly workspace: AssemblyWorkspace) {
+		this.inputs = new PartInputs(workspace);
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
 		this.newPartButton.onclick = () => this.newPart();
 		this.insertFileButton.onclick = () => this.insertFileInput.click();
@@ -692,26 +693,6 @@ export class AssemblyController {
 		return this.available ? undefined : waitFor.document;
 	}
 
-	/** The part as the assembly builds it, with the document's parameters. */
-	private partSource(id: number): { project: Project; marker: TimelineMarker; key: string } | undefined {
-		const { documents, builds } = this.workspace;
-		if (id === documents.activePartId) {
-			const marker = this.workspace.activeMarker();
-			return { project: documents.project, marker, key: builds.key(documents.project, marker) };
-		}
-		const record = documents.parts.find(part => part.id === id);
-		if (!record) return;
-		const project = { ...record.project, parameters: documents.project.parameters };
-		const marker = record.scene?.timelineMarkerAfterId;
-		const parameters = JSON.stringify(documents.project.parameters);
-		let cached = this.keys.get(record);
-		if (cached?.parameters !== parameters) {
-			cached = { parameters, key: builds.key(project, marker) };
-			this.keys.set(record, cached);
-		}
-		return { project, marker, key: cached.key };
-	}
-
 	/** Each body's material in a part. */
 	private partMaterials(id: number): Readonly<Record<number, DocumentMaterial>> | undefined {
 		const { documents } = this.workspace;
@@ -742,7 +723,7 @@ export class AssemblyController {
 		const used = new Set(this.included.map(entry => entry.part));
 		for (const part of [...this.partStates.keys()]) if (!used.has(part)) this.partStates.delete(part);
 		for (const part of used) {
-			const source = this.partSource(part);
+			const source = this.inputs.get(part);
 			if (!source) continue;
 			const state = this.partStates.get(part);
 			if (state?.key === source.key) continue;
@@ -847,7 +828,7 @@ export class AssemblyController {
 		const { assembly } = this;
 		if (!assembly) return { poses: new Map(), values: new Map() };
 		return settledAssembly(assembly, this.workspace.documents.parameterValues, async part => {
-			const source = this.partSource(part);
+			const source = this.inputs.get(part);
 			return source && this.workspace.builds.build(source.project, source.marker, source.key);
 		});
 	}
@@ -1930,7 +1911,7 @@ export class AssemblyController {
 		const view = this.workspace.view();
 		const existing = view?.bounds();
 		if (this.occurrences.length && view && existing && !existing.isEmpty()) {
-			const source = this.partSource(part);
+			const source = this.inputs.get(part);
 			if (!source) return;
 			this.workspace.show('Building part…');
 			const partBounds = boundsOf(await this.workspace.builds.build(source.project, source.marker, source.key));
@@ -1995,7 +1976,7 @@ export class AssemblyController {
 			this.refresh();
 			// Say what came in once its parts are built, so the build status does not cover it.
 			const built = await Promise.all(insertion.newParts.map(id => {
-				const source = this.partSource(id);
+				const source = this.inputs.get(id);
 				return source && this.workspace.builds.build(source.project, source.marker, source.key);
 			}));
 			await new Promise(resolve => setTimeout(resolve));
@@ -2186,7 +2167,7 @@ export class AssemblyController {
 		const replaced = new Set(ids);
 		this.lastStatus = '';
 		this.refresh();
-		const source = this.partSource(part);
+		const source = this.inputs.get(part);
 		if (source) await this.workspace.builds.build(source.project, source.marker, source.key);
 		// Let the build's own refresh settle the joints first.
 		await new Promise(resolve => setTimeout(resolve));

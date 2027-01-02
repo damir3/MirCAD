@@ -1,4 +1,4 @@
-import { Box3 } from 'three';
+import { Box3, Vector3 } from 'three';
 import { emptyAssembly, poseMatrix, type Assembly } from '../assembly';
 import type { ModelCameraState } from '../camera';
 import { DocumentController } from '../documentController';
@@ -18,9 +18,14 @@ import { hidesItsSketches } from '../visibility';
 import type { PointLink, ProjectedEdge, SketchBuildInput, SketchBuildReport, SketchState } from '../sketchProtocol';
 import { normalizedMarker, resolveTimelineEntries } from '../timelineModel';
 import { createCommands, type AutomationHost } from './commands';
+import type { CamWorkers } from './camWork';
+import { onPart } from './camProgram';
+import { takeCam } from '../cam/camData';
+import { starterMachines } from '../cam/camMachine';
+import { setupGeometry } from '../cam/setupGeometry';
 import type { DocumentSource, PartGeometry, PartSource } from './documentReport';
 import { bodyBounds } from './geometryQuery';
-import { AgentError, type AgentStatus, type ViewLayer, type ViewState, type ViewWorkspace } from './protocol';
+import { AgentError, camCounts, type AgentStatus, type ViewLayer, type ViewState, type ViewWorkspace } from './protocol';
 import { cameraFor, viewDirections, type LayerChange } from './viewEdit';
 
 /** The kernel, as the application reaches it: its worker answers without a model on screen. */
@@ -37,6 +42,8 @@ export interface SketchSolver {
 export interface HeadlessOptions {
 	kernel: HeadlessKernel;
 	sketcher: SketchSolver;
+	/** The threads for milling. */
+	cam?: CamWorkers;
 	/** Tells the versions of this document from those of another run. */
 	run: string;
 	/** Answers for a user about unsaved changes. Without it, they are never given up. */
@@ -62,6 +69,7 @@ export class HeadlessDocument {
 	/** What the file said of the active part's view. It goes back into the file. */
 	private scene = emptyScene();
 	private assemblyCamera: ModelCameraState | undefined;
+	private camCamera: ModelCameraState | undefined;
 	/** The active part as it was built last. */
 	private built: { key: string; build: PartBuild } | undefined;
 	private requests = 0;
@@ -73,17 +81,19 @@ export class HeadlessDocument {
 			editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
 			closeInteractions: nothing, beginSave: () => nothing, selectedSketch: () => undefined, changed: nothing,
 			created: () => {
-				[this.message, this.scene, this.assemblyCamera, this.marker] = ['', emptyScene(), undefined, undefined];
+				[this.message, this.scene, this.assemblyCamera, this.camCamera, this.marker] = ['', emptyScene(), undefined, undefined, undefined];
 			},
 			setName: name => { this.name = name; },
 			// With nobody to ask, openFile refuses to lose changes before it comes to this.
 			confirmReplace: async action => confirmReplace ? await confirmReplace(action) : 'discard',
 			captureScene: () => this.captureScene(),
 			captureAssemblyCamera: () => this.assemblyCamera,
+			captureCamCamera: () => this.camCamera,
 			opened: source => {
 				const { restore, applied, scene, partChanged, fileName } = source;
 				if (fileName !== undefined) {
 					this.assemblyCamera = source.assemblyCamera;
+					this.camCamera = source.camCamera;
 					void this.meshes.keep([...usedMeshes(this.documents.snapshot().parts)]);
 				}
 				this.message = '';
@@ -137,7 +147,7 @@ export class HeadlessDocument {
 			if (!scene.sketchVisibilityOverrides.includes(id)) sketches.hidden.add(id);
 		}
 		return {
-			workspace: mode === 'assembly' ? mode : toolset === 'solid' ? 'model' : toolset === 'sheet' ? 'sheet_metal' : toolset,
+			workspace: mode !== 'model' ? mode : toolset === 'solid' ? 'model' : toolset === 'sheet' ? 'sheet_metal' : toolset,
 			layers: { bodies: layer('bodies'), sketches, construction: layer('construction'), sections: layer('sections'), references: layer('references') },
 		};
 	}
@@ -148,6 +158,11 @@ export class HeadlessDocument {
 		if (workspace === 'assembly') {
 			if (!documents.assembly) throw new AgentError('not_found', 'The document has no assembly yet. Place parts with edit_assembly.');
 			documents.mode = 'assembly';
+			return;
+		}
+		if (workspace === 'manufacture') {
+			if (!documents.cam?.setups.length) throw new AgentError('not_found', 'The document has no milling setup yet, and a file without one does not open in Manufacture. Make one with edit_cam.');
+			documents.mode = 'manufacture';
 			return;
 		}
 		documents.mode = 'model';
@@ -166,9 +181,16 @@ export class HeadlessDocument {
 	/** Sets the camera that the file opens with. False when there is nothing to look at. */
 	private async lookFrom(direction: Point3 | undefined, frame: readonly number[] | undefined): Promise<boolean> {
 		const { documents } = this;
-		const inAssembly = documents.mode === 'assembly';
+		const inAssembly = documents.mode === 'assembly', setup = documents.mode === 'manufacture' ? documents.cam?.setups[0] : undefined;
 		const box = new Box3();
-		if (inAssembly) {
+		if (setup) {
+			const source = this.part(setup.part)!, geometry = setupGeometry(setup, await this.builds.build(source.project, source.marker));
+			const { stock, model } = geometry;
+			// These boxes lie along the axes of the setup, with the part's origin in them.
+			for (const { min, max } of [stock, model].flatMap(found => found ?? [])) {
+				for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) for (const z of [min[2], max[2]]) box.expandByPoint(new Vector3(...onPart(geometry, [x, y, z], true)));
+			}
+		} else if (inAssembly) {
 			const { poses } = await this.settledAssembly();
 			for (const { id, part, hidden, suppressed } of documents.assembly?.occurrences ?? []) {
 				const source = (frame ? frame.includes(id) : !hidden && !suppressed) && this.part(part);
@@ -185,10 +207,11 @@ export class HeadlessDocument {
 			}
 		}
 		if (box.isEmpty()) return false;
-		const before = inAssembly ? this.assemblyCamera : this.scene.camera;
+		const before = setup ? this.camCamera : inAssembly ? this.assemblyCamera : this.scene.camera;
 		const [x, y, z] = [0, 1, 2].map(axis => before ? before.position[axis] - before.target[axis] : viewDirections.home[axis]);
 		const camera = cameraFor(box, direction ?? [x, y, z]);
-		if (inAssembly) this.assemblyCamera = camera;
+		if (setup) this.camCamera = camera;
+		else if (inAssembly) this.assemblyCamera = camera;
 		else this.scene = { ...this.scene, camera };
 		return true;
 	}
@@ -227,7 +250,7 @@ export class HeadlessDocument {
 
 	private async status(): Promise<AgentStatus> {
 		const { documents } = this;
-		const { project, assembly, activePartId } = documents;
+		const { project, assembly, activePartId, cam } = documents;
 		const { bodies, failure } = await this.settle();
 		return {
 			document: { name: this.name, version: this.version, unsavedChanges: documents.history.dirty },
@@ -235,6 +258,7 @@ export class HeadlessDocument {
 			activePart: { sketches: project.sketches.length, features: project.features.length, bodies: bodies.length },
 			build: { state: !project.features.length ? 'empty' : failure ? 'failed' : 'ready', message: failure ?? this.message },
 			...(assembly ? { assembly: { components: assembly.occurrences.length, joints: assembly.joints.length } } : {}),
+			...(cam ? { cam: camCounts(cam) } : {}),
 		};
 	}
 
@@ -261,6 +285,12 @@ export class HeadlessDocument {
 		});
 	}
 
+	private camWorkers(): CamWorkers {
+		const { cam } = this.options;
+		if (!cam) throw new AgentError('unavailable', 'There is no milling module here.');
+		return cam;
+	}
+
 	/** What the commands work on. */
 	host(): AutomationHost {
 		const { documents, builds, options: { kernel, sketcher } } = this;
@@ -270,6 +300,14 @@ export class HeadlessDocument {
 			showWorkspace: async () => {},
 			whenShown: async () => {},
 			screenshot: () => undefined,
+			shownSetup: () => documents.cam?.setups[0]?.id,
+			showSetup: async () => {},
+			showProgram: async () => false,
+			cam: () => documents.cam,
+			changeCam: (cam, label) => this.change(() => documents.editCam(state => takeCam(state, cam), label)),
+			machines: starterMachines,
+			startPaths: () => this.camWorkers().startPaths(),
+			startSimulation: () => this.camWorkers().startSimulation(),
 			view: () => this.view(),
 			openWorkspace: async workspace => this.openWorkspace(workspace),
 			setLayers: changes => this.setLayers(changes),

@@ -48,7 +48,7 @@ Chrome guards your computer from sites on the web, so the live editor may connec
 
 ## MirCAD skill
 
-The optional [skill](../skills/mircad/SKILL.md) guides the agent through modeling, making sheet metal parts, rebuilding parts from meshes, checking dimensions, working with assemblies, and exporting files. It works in both modes and needs the MCP server.
+The optional [skill](../skills/mircad/SKILL.md) guides the agent through modeling, making sheet metal parts, rebuilding parts from meshes, checking dimensions, working with assemblies, milling parts, and exporting files. It works in both modes and needs the MCP server.
 
 Copy the `skills/mircad` folder into your agent's skills directory. From the repository root on macOS or Linux, for Claude Code:
 
@@ -78,23 +78,26 @@ Add them to the arguments of the server.
 ## Tools
 
 - `get_status` reports the open document and the state of the last build.
-- `get_document` describes the parameters, the timeline and bodies of a part, the length and the least bend radius of its splines, its references, and the assembly with its exploded view. It gives the sheet metal rule and the size and bends of flat patterns, and can list the bill of materials.
+- `get_document` describes the parameters, the timeline and bodies of a part, the length and the least bend radius of its splines, its references, and the assembly with its exploded view. It gives the sheet metal rule and the size and bends of flat patterns, and can list the bill of materials and the milling setups with their tools, operations, and holes.
 - `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
 - `read_reference` finds the planes, cylinders, cones, and spheres of an imported mesh with their sizes, and gives its section by a plane as lines, circles, arcs, and splines.
 - `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
-- `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, with or without references, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
+- `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, with or without references, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model, Assembly, or Manufacture workspace first. In Manufacture, it shows a setup or one of its operations.
 - `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
 - `try_motion` takes joints through a range of values, without changing the document. It tells whether the mechanism can follow, how far each joint goes, and where chosen points move, and it can compare the motion with formulas.
-- `describe_operations` explains to the agent how to draw sketches, which operations it can add, how to make sheet metal parts, and how joints work, with examples.
+- `describe_operations` explains to the agent how to draw sketches, which operations it can add, how to make sheet metal parts, how joints work, and how to set up milling, with examples.
 - `edit_part` draws sketches with constraints and dimensions, and adds any solid, surface, or sheet metal operation of MirCAD, and construction geometry, also on a mesh. That includes splines in space for cables, hoses, and bent wires. A sketch can take curves from the section of a mesh. It sets the sheet metal rule and lays flat patterns out on a sheet. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
 - `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
+- `edit_cam` makes and changes milling tools, setups, and operations. Toolpaths are made within the edit, and one that cannot be made refuses it. The answer gives the heights, the lowest place, and the time of each operation. It also opens G-code files from other programs.
+- `simulate` plays the program of a setup, or one from a G-code file, on its stock. It tells the time, the collisions, the cuts into the part, and what is left of the stock, at any moment. In a tab, it can return a picture of that moment.
 - `undo_redo` takes the agent's own changes back, or makes them again.
-- `set_view` opens the Model, Surface, Sheet Metal, or Assembly workspace, turns the camera and frames the model, and shows or hides bodies, sketches, construction geometry, sections, and references. Files written with `save_copy` open the same way.
+- `set_view` opens the Model, Surface, Sheet Metal, Assembly, or Manufacture workspace, turns the camera and frames the model, and shows or hides bodies, sketches, construction geometry, sections, and references. Files written with `save_copy` open the same way.
 - `new_document` starts an empty document.
 - `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, inserts a file into the assembly, or adds an STL or 3MF file as a reference.
 - `save_copy` writes the document to a `.mircad` file.
 - `export_model` writes a part or the assembly to STEP, STL, or 3MF, a flat pattern or a nest to DXF, and a bend table to CSV.
+- `export_gcode` writes the program of a milling setup for the control of its machine, and a Setup Sheet on request. MirCAD reads the program back and simulates it first. With a collision, nothing is written unless the agent asks for it explicitly. G-code is experimental and used at your own risk: the agent has to show you a warning and get your agreement before it writes a program. Check each program above the stock before you cut.
 
 ## Access and files
 
@@ -112,7 +115,7 @@ With `--headless`, the server keeps the document itself, and no MirCAD tab is ne
 npx -y mircad-mcp@0.2.1 --headless part.mircad --root models
 ```
 
-The agent has the same tools, except `screenshot`. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder.
+The agent has the same tools, except `screenshot` and the picture of `simulate`. Machines that you added in your browser are not known there, so the agent describes yours or takes a typical one. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder.
 
 Source builds use Arial, Times New Roman, and Courier New for text in sketches. The npm package uses Liberation Sans, Serif, and Mono in their place, so letter outlines can differ.
 

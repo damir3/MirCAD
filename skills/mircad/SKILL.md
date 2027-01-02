@@ -1,6 +1,6 @@
 ---
 name: mircad
-description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid, surface and sheet metal modeling, cables and tubes along splines in space, flat patterns with bend tables, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, editable .mircad projects, and STEP, STL, 3MF or DXF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
+description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid, surface and sheet metal modeling, cables and tubes along splines in space, flat patterns with bend tables, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, 2.5D and 3D milling (CAM) with toolpaths, simulation and G-code, editable .mircad projects, and STEP, STL, 3MF or DXF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
 license: MATL-1.0 (see LICENSE)
 ---
 
@@ -115,6 +115,20 @@ An STL or 3MF file is a reference to draw after, not a body. Call `describe_oper
 3. Read it with `read_reference`. `surfaces` lists planes, cylinders, cones and spheres with sizes. `section` gives outlines cut by a plane. Take sections at several heights to find pockets, steps and bosses.
 4. Build the part with sketches, dimensions and features. Round sizes to what the designer would have meant, and tell the user which ones you rounded. Draw simple shapes yourself. Use `mesh` in `add_sketch` only for outlines without a simple description.
 5. Compare the bounds and sizes of the result with the mesh. In a connected tab, look at both with `screenshot`. State what you left out. On a scan, sizes are estimates within its noise.
+
+## Mill a part
+
+Call `describe_operations` with kinds `["milling"]` first: it has the fields of setups, tools and operations, and an example.
+
+1. Ask the user for the machine or its control, the material, the size of the stock and how it is held, if you do not know them. Speeds of new tools are careful starting values, not ones for the material: set them or say so.
+2. Make the tools, the setup and its operations in one `edit_cam`. Take the real `cutLength`, `stickout` and holder for deep cuts. Usual order: face, clear with `adaptive` or `pocket`, corners with `rest`, drill, bore, chamfer, and last the contour that cuts the part free, with `tabs` if nothing else holds it. Keep operations with the same tool together.
+   For a free shape: `rough` with a flat mill, `contour` for upright walls, then a ball mill with `parallel` for what is flat and `waterline` for what is steep, both with the same `slope`. `scallop` is the height of the ridges that stay. End them above what the vise or another setup has, with `heights.bottom`.
+3. Read the answer. Check `stockBox`, `partBox` and the holes, which are in program coordinates, and of each operation `lowest`, `minutes`, `notes` and `chosen`. Depths count up from what they name: a height from `chosen` is the floor of a hole or a pocket, so a hole 12 mm deep from the top is `{"from": "modelTop", "offset": -12}`.
+4. Run `simulate` for every setup. Correct every collision. Judge the notes: material is left on purpose at tabs, and on the side that another setup makes. Look at a moment with `picture` in a tab.
+5. For a second side, make another setup with `"up": "-Z"`. To start from what the first one leaves, model that blank as a body: copy the part, join what the vise held, and take `{"kind": "body", "body": id}` as the stock. Hide it in the view.
+6. G-code is experimental and used at the user's own risk. Call `export_gcode` without `riskAccepted` to get the warning, show it to the user and ask. Only after they agree, write the program with `riskAccepted: true`, and with `setupSheet` if the user will set the machine up by it. Report its warnings and notes, and tell the user to run it above the stock first. Use `allowCollisions` only if the user has seen the collisions and wants the program as it is.
+
+To check G-code from another program, make a setup with the real stock and the zero of that program, and open the file with `add_program` in `edit_cam`. Compare its tools with the user's list, as sizes come only from comments. Then `simulate` with `program`. Report `notFollowed` with its lines: the machine may move in another way there. MirCAD cannot change such a program.
 
 ## Assemble and verify
 

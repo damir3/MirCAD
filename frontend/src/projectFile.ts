@@ -1,7 +1,7 @@
 import { compress, decompress, init } from '@bokuweb/zstd-wasm';
 import { decode, encode } from '@msgpack/msgpack';
 import { decodeMesh, encodeMesh, meshHash, type MeshData } from './meshData';
-import { activeProjectFile, documentMetadata, documentVersion, meshDocumentVersion, readDocumentData, singlePartDocument, usedMeshes, type MircadDocument } from './mircadDocument';
+import { activeProjectFile, documentMetadata, isDocumentVersion, readDocumentData, singlePartDocument, usedMeshes, type MircadDocument } from './mircadDocument';
 import type { ProjectFile } from './project';
 
 const encoder = new TextEncoder();
@@ -169,7 +169,7 @@ export async function readDocumentFile(contents: ArrayBuffer): Promise<MircadDoc
 	}
 	if (offset !== bytes.length) throw new Error('Unexpected bytes at the end of the MirCAD document.');
 	if (!metadata || typeof metadata !== 'object' || !('version' in metadata)
-		|| (metadata.version !== documentVersion && metadata.version !== meshDocumentVersion)) {
+		|| !isDocumentVersion(metadata.version)) {
 		throw new Error('Unsupported MirCAD file version.');
 	}
 	return readDocumentData(metadata, records, meshes);

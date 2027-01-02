@@ -1,4 +1,5 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
+import { camIsEmpty, copyCam, emptyCam, keepSetupsOf, type CamData } from './cam/camData';
 import { contentKey } from './contentKey';
 import { renameDocumentParameters, type Insertion, type InsertTarget } from './documentInsert';
 import { MeshStore } from './meshStore';
@@ -25,7 +26,7 @@ export interface ProjectChange {
 }
 
 type OpenSource =
-	| { fileName: string; scene?: ProjectScene; assemblyCamera?: ProjectScene['camera']; imported?: true; restore?: never; partChanged?: never; applied?: never }
+	| { fileName: string; scene?: ProjectScene; assemblyCamera?: ProjectScene['camera']; camCamera?: ProjectScene['camera']; imported?: true; restore?: never; partChanged?: never; applied?: never }
 	| {
 		fileName?: never; imported?: never; applied?: never;
 		restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
@@ -43,6 +44,7 @@ interface PendingOpen {
 	request: number;
 	parts: DocumentParts;
 	assembly: Assembly | undefined;
+	cam: CamData | undefined;
 	/** What a file brings besides its parts: the workspace and the tools it was saved with, and its meshes. */
 	saved?: Pick<MircadDocument, 'mode' | 'toolset' | 'meshes'>;
 	/** A history step to record once the open completes. */
@@ -74,6 +76,7 @@ interface DocumentWorkspace {
 	confirmReplace(action: string, canSave: boolean): Promise<'save' | 'cancel' | 'discard' | undefined>;
 	captureScene(): ProjectScene;
 	captureAssemblyCamera?(): ProjectScene['camera'];
+	captureCamCamera?(): ProjectScene['camera'];
 	selectedSketch(): number | undefined;
 	changed(): void;
 	opened(source: OpenSource, sketches: readonly { id: number; state: SketchState }[]): void;
@@ -106,6 +109,8 @@ export class DocumentController {
 	private storedParts: readonly PartRecord[] = emptyDocument().parts;
 	private activeId = 1;
 	private assemblyState: Assembly | undefined;
+	/** Never changed in place, so history shares it. */
+	private camState: CamData | undefined;
 	/** The workspace in use; it is saved with the document but not part of its history. */
 	mode: WorkspaceMode = 'model';
 	/** The tools of the Model workspace, kept as `mode` is. */
@@ -136,6 +141,8 @@ export class DocumentController {
 	get isSaving(): boolean { return this.saving; }
 	/** Where the parts are placed, or undefined before Assembly mode is first used. Change it with `editAssembly`. */
 	get assembly(): Readonly<Assembly> | undefined { return this.assemblyState; }
+	/** The milling setups and tools, or undefined while there are none. Change them with `editCam`. */
+	get cam(): Readonly<CamData> | undefined { return this.camState; }
 
 	private setName(name = untitledName): void {
 		this.name = name;
@@ -155,6 +162,7 @@ export class DocumentController {
 	/** The whole document as it stands, with `scene` as the active part's scene. */
 	snapshot(scene?: ProjectScene): MircadDocument {
 		const assemblyCamera = this.assemblyState && this.workspace.captureAssemblyCamera?.();
+		const camCamera = this.camState && this.workspace.captureCamCamera?.();
 		const parts = this.storeActivePart(scene);
 		const meshes = this.meshes.pick(usedMeshes(parts));
 		return {
@@ -163,21 +171,26 @@ export class DocumentController {
 			...(this.current.materials?.length ? { materials: structuredClone(this.current.materials) } : {}),
 			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
 			...(assemblyCamera ? { assemblyCamera } : {}),
+			...(this.camState ? { cam: copyCam(this.camState) } : {}),
+			...(camCamera ? { camCamera } : {}),
 			mode: this.mode,
 			toolset: this.toolset,
 		};
 	}
 
 	checkpoint(sketch: number | undefined): HistoryEntry {
-		return this.history.checkpoint(this.current, sketch, this.documentParts(), this.assemblyState);
+		return this.history.checkpoint(this.current, sketch, this.documentParts(), this.assemblyState, this.camState);
 	}
 
-	/** Open a part. `assembly` is the document's assembly after, none when it has no assembly. */
-	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, assembly: Assembly | undefined,
+	/**
+	 * Open a part. `assembly` and `cam` are the document's after, none when it has none. Setups of parts that
+	 * are gone go with them.
+	 */
+	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, assembly: Assembly | undefined, cam: CamData | undefined,
 		record?: HistoryEntry, saved?: PendingOpen['saved']): void {
 		this.workspace.closeInteractions();
 		const request = this.nextRequest();
-		this.pending = { source, request, project, parts, assembly, saved, record };
+		this.pending = { source, request, project, parts, assembly, cam: keepSetupsOf(cam, parts.parts), saved, record };
 		this.workspace.changed();
 		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…')
 			: source.applied ? 'Changing part…' : 'Opening part…');
@@ -192,6 +205,7 @@ export class DocumentController {
 		this.storedParts = pending.parts.parts;
 		this.activeId = pending.parts.activePart;
 		this.assemblyState = pending.assembly;
+		this.camState = pending.cam;
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.pending = undefined;
 		if (source.fileName !== undefined) {
@@ -236,7 +250,7 @@ export class DocumentController {
 	applyProject({ project, marker, renames, label }: ProjectChange): boolean {
 		if (!this.canEditParts()) return false;
 		const others = renameDocumentParameters(this.storedParts, this.assemblyState, renames);
-		this.beginOpen(project, { applied: { marker } }, { parts: others.parts, activePart: this.activeId }, others.assembly,
+		this.beginOpen(project, { applied: { marker } }, { parts: others.parts, activePart: this.activeId }, others.assembly, this.camState,
 			{ ...this.checkpoint(this.workspace.selectedSketch()), label });
 		return true;
 	}
@@ -272,8 +286,8 @@ export class DocumentController {
 		// A file with a single part names that part after itself.
 		const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
 		const part = activePartRecord({ ...document, parts });
-		this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
-			{ parts, activePart: document.activePart }, document.assembly, undefined, document);
+		this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, camCamera: document.camCamera, imported: imported || undefined },
+			{ parts, activePart: document.activePart }, document.assembly, document.cam, undefined, document);
 		if (warnings?.length) warned?.(warnings);
 		return true;
 	}
@@ -339,6 +353,7 @@ export class DocumentController {
 		this.storedParts = document.parts;
 		this.activeId = document.activePart;
 		this.assemblyState = undefined;
+		this.camState = undefined;
 		this.mode = 'model';
 		this.toolset = 'solid';
 		this.meshes.replace(undefined);
@@ -358,10 +373,11 @@ export class DocumentController {
 		const parts = entry.parts ?? this.documentParts();
 		const assembly = entry.assembly && structuredClone(entry.assembly);
 		if (parts.activePart === this.activeId && contentKey(entry.project) === contentKey(this.current)) {
-			// The active part is as it was: only the other parts or the assembly change, with no reopening.
+			// The active part is as it was: only the other parts, the assembly or the setups change, with no reopening.
 			this.workspace.closeInteractions();
 			this.storedParts = parts.parts;
 			this.assemblyState = assembly;
+			this.camState = entry.cam;
 			this.history.restore(direction, current);
 			this.workspace.changed();
 			this.workspace.show(direction === 'undo' ? 'Undid change.' : 'Redid change.');
@@ -370,7 +386,7 @@ export class DocumentController {
 		const restore = { direction, entry, current };
 		const source: OpenSource = parts.activePart === this.activeId ? { restore }
 			: { restore, partChanged: true, scene: parts.parts.find(part => part.id === parts.activePart)?.scene };
-		this.beginOpen(structuredClone(entry.project), source, parts, assembly);
+		this.beginOpen(structuredClone(entry.project), source, parts, assembly, entry.cam);
 	}
 
 	/**
@@ -387,12 +403,13 @@ export class DocumentController {
 		if (next.activePart !== this.activeId) {
 			const target = next.parts.find(part => part.id === next.activePart)!;
 			this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene },
-				{ parts: next.parts, activePart: target.id }, next.assembly, changed ? before : undefined);
+				{ parts: next.parts, activePart: target.id }, next.assembly, this.camState, changed ? before : undefined);
 			return true;
 		}
 		if (!changed) return true;
 		this.storedParts = next.parts;
 		this.assemblyState = next.assembly;
+		this.camState = keepSetupsOf(this.camState, next.parts);
 		this.history.record(before);
 		this.workspace.changed();
 		return true;
@@ -415,6 +432,18 @@ export class DocumentController {
 		return true;
 	}
 
+	/** Change the milling setups and tools as one undoable step, with the label of an agent's edit. Returns whether they could change now. */
+	editCam(change: (cam: CamData) => void, label?: string): boolean {
+		if (!this.canEditParts()) return false;
+		const before = { ...this.checkpoint(this.workspace.selectedSketch()), ...(label === undefined ? {} : { label }) };
+		const next = copyCam(this.camState ?? emptyCam());
+		change(next);
+		this.camState = camIsEmpty(next) ? undefined : next;
+		this.history.record(before);
+		this.workspace.changed();
+		return true;
+	}
+
 	/**
 	 * Keep what the assembly saves of its solved state up to date: where joints place components
 	 * and the frames their snaps resolve to. This follows from the parts, so it is no undo step;
@@ -429,6 +458,11 @@ export class DocumentController {
 		return this.assemblyState?.occurrences.filter(occurrence => occurrence.part === part).length ?? 0;
 	}
 
+	/** How many milling setups make a part. */
+	setupUsage(part: number): number {
+		return this.camState?.setups.filter(setup => setup.part === part).length ?? 0;
+	}
+
 	private canEditParts(): boolean {
 		return this.workspace.editorReady() && this.workspace.inModelMode() && !this.isOpening && !this.saving;
 	}
@@ -437,6 +471,7 @@ export class DocumentController {
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		this.storedParts = parts;
 		this.assemblyState = assembly;
+		this.camState = keepSetupsOf(this.camState, parts);
 		this.history.record(before);
 		this.workspace.changed();
 	}
@@ -447,7 +482,7 @@ export class DocumentController {
 		const target = this.storedParts.find(part => part.id === id);
 		if (!target) return false;
 		const parts = this.storeActivePart(this.workspace.captureScene());
-		this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene }, { parts, activePart: id }, this.assemblyState);
+		this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene }, { parts, activePart: id }, this.assemblyState, this.camState);
 		return true;
 	}
 
@@ -572,7 +607,7 @@ export class DocumentController {
 	}
 
 	/**
-	 * Delete a part and its components in the assembly. Deleting the active part activates its
+	 * Delete a part with its components in the assembly and its milling setups. Deleting the active part activates its
 	 * neighbor; a document keeps at least one part.
 	 */
 	deletePart(id: number): boolean {
@@ -592,7 +627,7 @@ export class DocumentController {
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		const target = parts[Math.min(index, parts.length - 1)];
 		this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene },
-			{ parts, activePart: target.id }, assembly, before);
+			{ parts, activePart: target.id }, assembly, this.camState, before);
 		return true;
 	}
 

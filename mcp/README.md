@@ -1,6 +1,6 @@
 # MirCAD MCP server
 
-Create parametric 3D parts and assemblies, edit STEP models, make sheet metal parts with flat patterns, rebuild parts from STL and 3MF meshes, check dimensions and joint motion, and export STEP, STL, 3MF or DXF. Includes the MirCAD modeling kernel, embedded SVG Sketcher and a [MirCAD agent skill](https://github.com/damir3/MirCAD/blob/main/skills/mircad/SKILL.md).
+Create parametric 3D parts and assemblies, edit STEP models, make sheet metal parts with flat patterns, rebuild parts from STL and 3MF meshes, check dimensions and joint motion, set up and simulate 2.5D and 3D milling, and export STEP, STL, 3MF, DXF or G-code. Includes the MirCAD modeling kernel, milling simulation, embedded SVG Sketcher and a [MirCAD agent skill](https://github.com/damir3/MirCAD/blob/main/skills/mircad/SKILL.md).
 
 ## Connect
 

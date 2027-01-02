@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePath } from 'vite';
 import { integration, integrationImport, sketcher } from './integration.mjs';
+import { noticesFile, thirdPartyNotices } from './third-party-notices.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const modelKernel = resolve(root, 'web/pkg');
@@ -70,8 +71,10 @@ export function mircadDev() {
 			const buildSketcher = () => run('scripts/build-sketcher-kernel.sh', [
 				sketcher, sketcherKernel, resolve(root, 'build/sketcher-target'),
 			]);
-			await Promise.all([buildModel(), buildSketcher()]);
+			const buildCam = () => run('scripts/build-cam.sh');
+			await Promise.all([buildModel(), buildCam(), buildSketcher()]);
 			watchKernel(server, kernelSources(root, 'src'), buildModel);
+			watchKernel(server, kernelSources(resolve(root, 'cam'), 'src'), buildCam);
 			watchKernel(server, kernelSources(sketcher, 'crates'), buildSketcher);
 			server.watcher.add([sketcherHtml, sketcherPublic]);
 			watchExamples(server);
@@ -86,6 +89,16 @@ export function mircadDev() {
 							.replace('/src/assets/favicon.svg', fromFile(resolve(sketcher, 'src/assets/favicon.svg')));
 						response.setHeader('Content-Type', 'text/html; charset=utf-8');
 						response.end(await server.transformIndexHtml(pathname, html));
+					} catch (error) {
+						next(error);
+					}
+					return;
+				}
+				if (pathname === '/' + noticesFile) {
+					try {
+						const text = thirdPartyNotices({ pictures: true });
+						response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+						response.end(text);
 					} catch (error) {
 						next(error);
 					}
