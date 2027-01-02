@@ -5,7 +5,7 @@ import {
 	addOccurrence, addRigidGroup, canLink, chainLimits, clampDof, driveBack, drivable, emptyAssembly, identityFrame, jointSuppressed, linkedValues, poseAngles, readAssembly, removeJoints,
 	removeOccurrences, replacePart, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
 } from '../frontend/src/assembly';
-import { beginComponentDrag } from '../frontend/src/assemblyDrag';
+import { beginComponentDrag, dragTarget } from '../frontend/src/assemblyDrag';
 import { animationRange, animationValue, freeDofs, gearRatio } from '../frontend/src/assemblyMotion';
 import { settleAssembly, solveAssembly } from '../frontend/src/assemblySolver';
 import type { GearShape } from '../frontend/src/primitives';
@@ -338,7 +338,29 @@ test('limits hold a value, and motion links drive one motion from another withou
 const view = { right: [1, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number], pixels: [0, 0] as [number, number] };
 const ray = (origin: [number, number, number], direction: [number, number, number]) => new Ray(new Vector3(...origin), new Vector3(...direction).normalize());
 
-test('dragging a component turns or slides its joint, within limits, or moves a free one in the screen plane', () => {
+test('hover can distinguish joint motion through rigid connections from grounded and free components', () => {
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	const fixed = addOccurrence(assembly, 2);
+	const arm = addOccurrence(assembly, 3);
+	const handle = addOccurrence(assembly, 4);
+	const loose = addOccurrence(assembly, 5);
+	joint(assembly, fixed.id, base.id);
+	const pivot = joint(assembly, arm.id, fixed.id, 'revolute');
+	joint(assembly, handle.id, arm.id);
+	const solution = solveAssembly(assembly);
+	const target = (id: number, alt = false) => dragTarget(assembly, solution, id, undefined, alt);
+	assert.equal(target(base.id), undefined);
+	assert.equal(target(fixed.id), undefined);
+	assert.equal(target(base.id, true), undefined);
+	assert.equal(target(fixed.id, true), undefined);
+	assert.equal(target(loose.id), undefined);
+	assert.deepEqual(target(loose.id, true), { root: loose.id });
+	const motion = target(handle.id);
+	assert.ok(motion && 'joint' in motion && motion.joint === pivot);
+});
+
+test('dragging a component turns or slides its joint, within limits, or with Alt moves a free one in the screen plane', () => {
 	const assembly = emptyAssembly();
 	const base = addOccurrence(assembly, 1);
 	const arm = addOccurrence(assembly, 2);
@@ -363,7 +385,8 @@ test('dragging a component turns or slides its joint, within limits, or moves a 
 	near([drag.update(ray([100, 0, 13], [-1, 0, 0]), view).joint!.values.tz!], [1]);
 	near([drag.update(ray([100, 0, 17], [-1, 0, 0]), view).joint!.values.tz!], [4]);
 
-	drag = begin(loose.id, [50, 0, 5])!;
+	assert.equal(begin(loose.id, [50, 0, 5]), undefined);
+	drag = begin(loose.id, [50, 0, 5], true)!;
 	assert.equal(drag.mode, 'free');
 	near(drag.update(ray([53, 2, 100], [0, 0, -1]), view).pose!.pose.position, [53, 2, 0]);
 

@@ -54,7 +54,7 @@ function column(matrix: Matrix4, index: number): Vector3 {
  */
 export function dragTarget(
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups' | 'motionLinks'>, solution: AssemblySolution, occurrence: number,
-	frame?: FrameResolver,
+	frame?: FrameResolver, alt = false,
 ): { joint: Joint; forward: boolean; dofs: Dof[]; cylinder?: Cylinder } | { root: number } | undefined {
 	// Both halves of a cylinder hang on their pins, so the slide can be outside the tree path to the root.
 	const { list, body } = findCylinders(assembly, solution, frame);
@@ -67,7 +67,11 @@ export function dragTarget(
 	let current = occurrence;
 	for (let steps = 0; steps <= assembly.occurrences.length; steps++) {
 		const step = solution.via.get(current);
-		if (!step) return assembly.occurrences.find(entry => entry.id === current)?.grounded ? undefined : { root: current };
+		if (!step) {
+			// Repositioning a free group is deliberate. Ordinary drags only exercise joints.
+			if (alt && assembly.occurrences.some(entry => entry.id === current && !entry.grounded)) return { root: current };
+			return;
+		}
 		const joint = step.joint === undefined ? undefined : assembly.joints.find(entry => entry.id === step.joint);
 		const dofs = joint ? freeDofs(joint, assembly.motionLinks) : [];
 		if (joint && dofs.length) return { joint, forward: step.forward, dofs };
@@ -86,10 +90,10 @@ export interface DragInput {
 	viewDirection: Vec3;
 }
 
-/** Alt isolates the grabbed pivot, cylinder or joint of a loop, or selects the alternate motion of a multi-axis joint. */
+/** Alt enables free dragging, isolates the grabbed pivot, cylinder or joint of a loop, or selects the alternate motion of a multi-axis joint. */
 export function beginComponentDrag(input: DragInput): ComponentDrag | undefined {
 	const { solution } = input;
-	const target = dragTarget(input.assembly, solution, input.occurrence, input.frame);
+	const target = dragTarget(input.assembly, solution, input.occurrence, input.frame, input.alt);
 	if (!target) return;
 	const grab = new Vector3(...input.grab);
 

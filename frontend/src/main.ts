@@ -1025,6 +1025,7 @@ try {
 		},
 		transform: (next, commit) => assembly?.transform(next, commit),
 		snap: pick => assembly?.snap(pick),
+		canDragComponent: (id, alt) => assembly?.canDragComponent(id, alt) ?? false,
 		dragStart: input => assembly?.dragStart(input) ?? false,
 		dragMove: (ray, view, last) => assembly?.dragMove(ray, view, last) ?? false,
 		dragEnd: commit => assembly?.dragEnd(commit),

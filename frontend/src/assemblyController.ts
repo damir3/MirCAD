@@ -11,7 +11,7 @@ import {
 } from './assembly';
 import { alignSnapLabel, fixedSnapFrame, originSnaps, type OriginSnap } from './align';
 import { alignedPose, alignGroup, applyAlign } from './assemblyAlign';
-import { beginComponentDrag, type ComponentDrag, type DragResult, type DragView } from './assemblyDrag';
+import { beginComponentDrag, dragTarget, type ComponentDrag, type DragResult, type DragView } from './assemblyDrag';
 import { dragTiming } from './dragTiming';
 import { glidePoses } from './assemblyGlide';
 import { armFollower } from './assemblyArmDrag';
@@ -1103,6 +1103,12 @@ export class AssemblyController {
 
 	private drive(assembly: Assembly, values: Map<number, Joint['values']>, moved: DofRef[]) {
 		return driveAssembly(assembly, values, moved, origin => this.frameOf(origin, assembly));
+	}
+
+	canDragComponent(occurrence: number, alt: boolean): boolean {
+		const assembly = this.working();
+		if (!assembly || !this.solution) return false;
+		return !!dragTarget(assembly, this.solution, occurrence, origin => this.frameOf(origin), alt);
 	}
 
 	/** A press on a component: whether a drag would move it, along the joint nearest it or freely. */

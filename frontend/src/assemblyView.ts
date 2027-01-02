@@ -1,6 +1,6 @@
 import { bodyGeometry, useStepColors } from './bodyGeometry';
 import {
-	Box3, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
+	Box3, BufferGeometry, CanvasTexture, Color, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
 	type Material, Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, type Plane, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -67,6 +67,7 @@ export interface AssemblyViewCallbacks {
 	transform(next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean): void;
 	/** A click on a joint snap while snapping. */
 	snap?(pick: SnapPick): void;
+	canDragComponent?(occurrence: number, alt: boolean): boolean;
 	/** A press on a component: whether dragging it moves it, along its joint or freely. */
 	dragStart?(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean;
 	/** The pointer moved, for the `last` time before the drag ends. Whether the component is still on its way there. */
@@ -139,7 +140,23 @@ interface OccurrenceObject {
 	edges: LineSegments<BufferGeometry, LineBasicMaterial>[];
 }
 
-type Highlight = 'none' | 'selected';
+type Highlight = 'none' | 'muted' | 'grounded' | 'selected';
+
+// Tint the lit surface after tone mapping so textures, STEP colours and shadows stay visible.
+function attachHighlightTint(material: MeshPhysicalMaterial, tint: { color: Color; amount: number }): void {
+	const compile = material.onBeforeCompile;
+	const key = material.customProgramCacheKey();
+	material.customProgramCacheKey = () => `${key}|mircad-assembly-highlight`;
+	material.onBeforeCompile = (shader, renderer) => {
+		compile.call(material, shader, renderer);
+		shader.uniforms.uHighlightColor = { value: tint.color };
+		shader.uniforms.uHighlightAmount = { value: tint.amount };
+		shader.fragmentShader = shader.fragmentShader
+			.replace('#include <common>', '#include <common>\nuniform vec3 uHighlightColor;\nuniform float uHighlightAmount;')
+			.replace('#include <colorspace_fragment>', `gl_FragColor.rgb = mix(gl_FragColor.rgb, uHighlightColor, uHighlightAmount);
+#include <colorspace_fragment>`);
+	};
+}
 
 function applySpec(target: MeshPhysicalMaterial, spec: BodyMaterial): void {
 	const transparent = spec.opacity < 1;
@@ -196,13 +213,25 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const baseMaterial = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial });
 	const edgeMaterials: Record<Highlight, LineBasicMaterial> = {
 		none: new LineBasicMaterial({ transparent: true, opacity: VIEWPORT_STYLES.body.edges.opacity, toneMapped: false }),
+		muted: new LineBasicMaterial({ transparent: true, opacity: 0.75, toneMapped: false }),
+		grounded: new LineBasicMaterial({ transparent: true, opacity: 0.75, toneMapped: false }),
 		selected: new LineBasicMaterial({ transparent: true, opacity: 1, toneMapped: false }),
 	};
 	const sheetMaterials = new SheetMaterials(theme);
 	const selectedOutline = bodyOutlineMaterial(VIEWPORT_STYLES.body.highlight.outlineWidth);
 	const defaultMaterials: Record<Highlight, MeshPhysicalMaterial> = {
-		none: baseMaterial, selected: baseMaterial.clone(),
+		none: baseMaterial, muted: baseMaterial.clone(), grounded: baseMaterial.clone(), selected: baseMaterial.clone(),
 	};
+	const blue = new Color();
+	const tints = {
+		grounded: { color: new Color(), amount: 0.16 },
+		muted: { color: blue, amount: 0.16 },
+		selected: { color: blue, amount: 0.5 },
+	};
+	for (const kind of ['grounded', 'muted', 'selected'] as const) {
+		defaultMaterials[kind].color = baseMaterial.color;
+		attachHighlightTint(defaultMaterials[kind], tints[kind]);
+	}
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
 	/** The textured ones' shader uniforms, set again when their textures load. */
@@ -235,11 +264,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		sheetMaterials.setTheme(theme);
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
-		const blue = resolveColor(VIEWPORT_STYLES.body.highlight.color, theme);
-		defaultMaterials.selected.color.set(blue);
-		defaultMaterials.selected.emissive.set(blue);
-		defaultMaterials.selected.emissiveIntensity = VIEWPORT_STYLES.body.highlight.emissiveIntensity;
-		edgeMaterials.selected.color.set(blue);
+		blue.set(resolveColor(VIEWPORT_STYLES.body.highlight.color, theme));
+		tints.grounded.color.set(theme.ui['cad-green']);
+		edgeMaterials.muted.color.copy(edgeMaterials.none.color).lerp(blue, 0.4);
+		edgeMaterials.grounded.color.copy(edgeMaterials.none.color).lerp(tints.grounded.color, 0.22);
+		edgeMaterials.selected.color.copy(blue);
 		selectedOutline.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.outlineColor, theme));
 		const trailColor = resolveColor(trailStyle.color, theme);
 		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
@@ -252,7 +281,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const threads = body.threads?.length ? body.threads : undefined;
 		if (!spec && !threads) return defaultMaterials[highlight];
 		const materials = threads ? body.threadMaterials : customMaterials;
-		const painted = highlight === 'none' && useStepColors(body.surface, spec);
+		const painted = useStepColors(body.surface, spec);
 		const key = `${highlight}:${painted}:${JSON.stringify(spec)}`;
 		let material = materials.get(key);
 		if (!material) {
@@ -271,12 +300,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				material.vertexColors = true;
 				material.color.set(0xffffff);
 			}
-			if (highlight !== 'none') {
-				const selected = defaultMaterials.selected;
-				material.color.copy(selected.color);
-				material.emissive.copy(selected.emissive);
-				material.emissiveIntensity = selected.emissiveIntensity;
-			}
+			if (highlight !== 'none') attachHighlightTint(material, tints[highlight]);
 			if (threads) {
 				const box = body.surface.boundingBox;
 				attachThreadNormals(material)(threads, Math.max((box ? box.min.distanceTo(box.max) : 1) * 0.001, 0.001));
@@ -307,7 +331,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	}
 
 	function highlightOf(id: number): Highlight {
-		return state.selected.has(id) || hovered === id ? 'selected' : 'none';
+		if (state.selected.has(id)) return 'selected';
+		if (hovered !== id) return 'none';
+		if (snapping) return 'selected';
+		if (state.occurrences.find(entry => entry.id === id)?.grounded) return 'grounded';
+		return callbacks.canDragComponent?.(id, altHeld) === false ? 'muted' : 'selected';
 	}
 
 	function paint(id: number): void {
@@ -323,7 +351,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		for (const edges of object.edges) {
 			edges.material = edgeMaterials[highlight];
 			edges.renderOrder = highlight === 'none' ? VIEWPORT_STYLES.renderOrder.bodyEdges : VIEWPORT_STYLES.renderOrder.bodyEdges + 1;
-			setBodyOutline(edges, highlight === 'none' ? undefined : selectedOutline);
+			setBodyOutline(edges, highlight === 'selected' ? selectedOutline : undefined);
 		}
 	}
 
@@ -712,8 +740,9 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (altHeld === held) return;
 		altHeld = held;
 		if (pickSection) scheduleHover();
-		if (!snapping) return;
-		syncSnapPoints();
+		if (snapping) syncSnapPoints();
+		else if (hovered !== undefined) paint(hovered);
+		else return;
 		context.render();
 	}
 
@@ -841,6 +870,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const occurrence = hit.object.userData.occurrence as number;
 		const camera = context.getCamera();
 		const viewDirection = camera.getWorldDirection(new Vector3()).toArray() as Vec3;
+		setAltHeld(event.altKey);
 		if (!callbacks.dragStart({ occurrence, grab: hit.point.toArray() as Vec3, alt: event.altKey, viewDirection })) return;
 		event.stopPropagation();
 		event.preventDefault();
